@@ -124,7 +124,7 @@ pub fn uninstall(kind: &str, ident: &str) -> Value {
     }
     // Wait, so several uninstallers don't run at once - Windows Installer only allows one.
     let started = if prog.per_user {
-        run_as_user(&cmd)
+        run_as_user(&cmd, UNINSTALL_WAIT)
     } else {
         // cmd.exe by full path: %COMSPEC% could point elsewhere
         win::spawn_wait(&sys_exe("cmd"), &format!("/d /s /c \"{cmd}\""), UNINSTALL_WAIT).map_err(|e| e.to_string())
@@ -144,22 +144,22 @@ pub fn uninstall(kind: &str, ident: &str) -> Value {
 /// Run a per-user program's uninstaller the way Windows does: as the signed-in user, without admin. Its
 /// uninstall entry is in the user's registry, which any program the user runs can write - running it with PC
 /// Shield's rights would hand that program admin. (It can still ask for admin itself.)
-pub fn run_as_user(cmd: &str) -> Result<(), String> {
+pub fn run_as_user(cmd: &str, wait: Duration) -> Result<(), String> {
     let task = ps_quote(&format!("PC Shield Uninstall {}", random_hex(4)));
-    let mins = UNINSTALL_WAIT.as_secs() / 60;
+    let secs = wait.as_secs();
     let script = format!(
         "$ErrorActionPreference='Stop'; $u=[Security.Principal.WindowsIdentity]::GetCurrent().Name; \
          $a=New-ScheduledTaskAction -Execute {exe} -Argument {args}; \
          $p=New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited; \
          $s=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2); \
          Register-ScheduledTask -TaskName {task} -Action $a -Principal $p -Settings $s -Force | Out-Null; \
-         try {{ Start-ScheduledTask -TaskName {task}; Start-Sleep -Milliseconds 800; $end=(Get-Date).AddMinutes({mins}); \
+         try {{ Start-ScheduledTask -TaskName {task}; Start-Sleep -Milliseconds 800; $end=(Get-Date).AddSeconds({secs}); \
          while ((Get-ScheduledTask -TaskName {task}).State -in 'Running','Queued' -and (Get-Date) -lt $end) {{ Start-Sleep 1 }} }} \
          finally {{ Unregister-ScheduledTask -TaskName {task} -Confirm:$false }}; 'ok'",
         exe = ps_quote(&sys_exe("cmd")),
         args = ps_quote(&format!("/d /s /c \"{cmd}\"")),
     );
-    let r = ps_timeout(&script, UNINSTALL_WAIT + Duration::from_secs(120));
+    let r = ps_timeout(&script, wait + Duration::from_secs(120));
     if r.out.trim().ends_with("ok") { Ok(()) } else { Err(r.err.trim().into()) }
 }
 

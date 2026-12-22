@@ -24,6 +24,19 @@ jobs:
       - name: Backend tests (Windows parts are stubbed in tests/fakewin.py)
         run: python tests/test_backend.py
 
+  engine:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: engine-${{ hashFiles('Cargo.lock') }}
+      - name: Real Windows checks
+        run: cargo test -p pcshield-engine --test windows -- --nocapture --test-threads=1
+
   build:
     needs: tests
     runs-on: windows-latest

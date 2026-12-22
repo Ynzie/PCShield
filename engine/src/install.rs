@@ -45,9 +45,12 @@ pub fn newer(a: &str, b: &str) -> bool {
 static SELF: Mutex<Option<File>> = Mutex::new(None);
 
 /// Hold our own exe open from the start so nothing can swap the file while we run. Otherwise a program could
-/// replace the exe in Downloads and PC Shield would copy the replacement into Program Files.
+/// replace the exe in Downloads and PC Shield would copy the replacement into Program Files. The Program Files copy
+/// needs no pin (only admins can change it), and an update has to be able to rename it.
 pub fn pin_exe() {
-    *lock(&SELF) = win::open_locked(&paths::get().exe).ok();
+    if !running_installed() {
+        *lock(&SELF) = win::open_locked(&paths::get().exe).ok();
+    }
 }
 
 fn unpin_exe() {
