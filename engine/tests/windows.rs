@@ -711,56 +711,48 @@ impl Exp {
     }
 }
 
-impl Exp {
-    fn prefs(&self) { self.say(format!("prefs {}", ps_text("$p=Get-MpPreference; \"ids=[$($p.ThreatIDDefaultAction_Ids)] acts=[$($p.ThreatIDDefaultAction_Actions)] sev=$($p.SevereThreatDefaultAction)\""))); }
-}
-
 #[test]
-fn zy1_leave_alone_by_id() {
+fn zz1_held_then_released() {
     let _pc = pc();
     let x = Exp::new();
     let f = x.file("1.txt", &x.eicar);
-    let h = x.hold(); x.scan(&f); x.id(EID, "NoAction"); x.free(h); x.prefs(); x.wait(&[&f], 50);
-    println!("-- now quarantine, no scan");
-    x.id(EID, "Quarantine"); x.prefs(); x.wait(&[&f], 40);
-    if f.exists() { println!("-- with a scan"); x.scan(&f); x.wait(&[&f], 40); }
+    let h = x.hold(); x.scan(&f); x.wait(&[&f], 22); x.free(h); x.wait(&[&f], 22);
+    println!("-- now its own id, no scan"); x.id(EID, "Quarantine"); x.wait(&[&f], 22);
+    println!("-- and a scan, no hold"); x.scan(&f); x.wait(&[&f], 25);
+    x.noid(EID);
+    println!("-- released at once, nothing asked");
+    let f = x.file("2.txt", &x.eicar);
+    let h = x.hold(); x.scan(&f); x.free(h); x.wait(&[&f], 25);
 }
 
 #[test]
-fn zy2_taking_an_id_off() {
+fn zz2_id_against_levels() {
     let _pc = pc();
     let x = Exp::new();
-    x.id(EID, "NoAction"); x.prefs(); x.id(EID, "Allow"); x.prefs(); x.id(5, "Quarantine"); x.prefs();
-    x.noid(EID); x.prefs();
-    x.ps("remove ids+actions", &format!("Remove-MpPreference -ThreatIDDefaultAction_Ids {EID} -ThreatIDDefaultAction_Actions Allow")); x.prefs();
-    x.ps("remove 5 with a different action", "Remove-MpPreference -ThreatIDDefaultAction_Ids 5 -ThreatIDDefaultAction_Actions Allow"); x.prefs();
-    x.id(EID, "Allow"); x.id(5, "Quarantine");
-    x.ps("set to just the rest", "Set-MpPreference -ThreatIDDefaultAction_Ids 5 -ThreatIDDefaultAction_Actions Quarantine"); x.prefs();
-    println!("{}", ps_text("(Get-Command Remove-MpPreference).Parameters.Keys | Where-Object { $_ -like 'Threat*' }"));
-    println!("{}", ps("Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows Defender\\Threats\\ThreatIDDefaultAction' | Out-String").out);
-    println!("-- quarantine, then restore, then stop allowing");
+    println!("-- id before hold");
     let f = x.file("1.txt", &x.eicar);
-    x.id(EID, "Quarantine"); x.scan(&f); x.wait(&[&f], 30);
-    x.id(EID, "Allow"); x.prefs();
-    let r = run(&scanner::mpcmdrun(), &["-Restore", "-Name", "Virus:DOS/EICAR_Test_File"], Duration::from_secs(60));
-    x.say(format!("restore {} {} {}", r.code, r.out.trim(), r.err.trim())); x.wait(&[&f], 25);
-    x.ps("stop allowing", &format!("Remove-MpPreference -ThreatIDDefaultAction_Ids {EID} -ThreatIDDefaultAction_Actions Allow")); x.prefs();
-    x.scan(&f); x.wait(&[&f], 30);
+    x.id(EID, "Quarantine"); let h = x.hold(); x.scan(&f); x.wait(&[&f], 25);
+    println!("-- same hold, id set again"); x.id(EID, "Quarantine"); x.scan(&f); x.wait(&[&f], 25);
+    x.free(h); x.wait(&[&f], 22);
+    let _ = std::fs::remove_file(&f); x.noid(EID);
+    println!("-- id says leave alone, levels normal");
+    let f = x.file("2.txt", &x.eicar);
+    x.id(EID, "NoAction"); x.scan(&f); x.wait(&[&f], 25);
+    x.noid(EID);
 }
 
 #[test]
-fn zy3_realtime_leave_alone() {
+fn zz3_like_a_real_pc() {
     let _pc = pc();
     let x = Exp::new();
     x.ps("realtime on", "Set-MpPreference -DisableRealtimeMonitoring $false; Start-Sleep 5");
+    println!("realtime: {}", system::protection_status()["realtime"]);
+    x.ps("pua on", "Set-MpPreference -PUAProtection Enabled");
     let h = x.hold();
-    let f = x.file("1.txt", &x.eicar);
-    x.scan(&f); x.id(EID, "NoAction"); x.free(h); x.prefs(); x.wait(&[&f], 45);
-    x.say(format!("reading it: {:?}", std::fs::read(&f).map(|b| b.len())));
-    let g = x.file("copy.txt", &x.eicar);
-    x.say(format!("reading a new copy: {:?}", std::fs::read(&g).map(|b| b.len())));
-    x.wait(&[&f, &g], 25);
-    println!("-- quarantine");
-    x.id(EID, "Quarantine"); x.scan(&f); x.wait(&[&f, &g], 40);
-    x.ps("realtime off", "Set-MpPreference -DisableRealtimeMonitoring $true");
+    let (a, b) = (x.file("a.txt", &x.eicar), x.file("b.txt", &x.pua));
+    x.scan(&x.dir.clone()); x.wait(&[&a, &b], 22); x.free(h); x.wait(&[&a, &b], 22);
+    println!("-- quarantine only the first");
+    x.id(EID, "Quarantine"); x.scan(&a); x.wait(&[&a, &b], 25);
+    x.noid(EID);
+    x.ps("realtime off", "Set-MpPreference -DisableRealtimeMonitoring $true; Set-MpPreference -PUAProtection Disabled");
 }
