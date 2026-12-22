@@ -105,7 +105,7 @@ Each step ends with its tests passing and a commit.
 - [x] 6. `win/real.rs`; `engine/tests/windows.rs` ports `tests/test_windows.py` and compares native answers with PowerShell's.
 - [x] 7. `app`: Tauri shell and the bridge; `--selftest` opens the real window and calls the API from the page.
 - [x] 8. `build.bat`, GitHub workflow, README; run on GitHub's Windows machine.
-- [ ] 9. Full bug check.
+- [x] 9. Full bug check.
 
 ## Watch for
 
