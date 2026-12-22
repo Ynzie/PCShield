@@ -8,7 +8,7 @@ mod schedule;
 
 pub use actions::{apply_actions, exclusions, ignored, remove_exclusion};
 pub use checks::{check_pums, check_pups, check_startup, clean_resource, defender_detections, threat_files};
-pub use hold::{hold_actions, recover, review_mode};
+pub use hold::{hold_actions, recover, review_mode, Held};
 pub use reports::{delete_report, get_report, last_report, list_reports, save_report, summarize, MAX_REPORTS};
 pub use schedule::{get_schedules, set_schedule};
 
