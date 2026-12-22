@@ -63,6 +63,7 @@ fn quarantine(det: &Value) -> Result<Value> {
 fn restore(det: &Value) -> Result<Value> {
     let id = threat_id(det)?;
     threat_action(id, "Allow"); // first, or Defender would quarantine it again right away
+    std::thread::sleep(win::DEFENDER_ACTS_WITHIN / 25); // it needs a moment to take that in
     let r = run(&mpcmdrun(), &["-Restore", "-Name", s(det, "name")], Duration::from_secs(300));
     if r.code == 0 {
         return Ok(done("Restored and allowed."));

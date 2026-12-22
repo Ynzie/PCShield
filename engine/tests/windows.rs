@@ -606,7 +606,9 @@ fn a_real_threat_from_scan_to_quarantine_and_back() {
     }
     assert_eq!((threats(&r)[0]["state"].clone(), file.exists(), count()), (json!("quarantined"), false, 0));
     act(&r, "restore");
-    assert!(file.exists());
+    std::thread::sleep(Duration::from_secs(10));
+    threat_state("a while after restoring");
+    assert!(file.exists(), "Defender took it away again");
     let r = scan("nothing: it's allowed now");
     assert!(threats(&r).iter().all(|t| t["state"] != "found") && file.exists() && count() == 0);
     // excluded, and taken off the list again: Defender must catch it once more
@@ -619,7 +621,9 @@ fn a_real_threat_from_scan_to_quarantine_and_back() {
     scanner::remove_exclusion(id).unwrap();
     let left = &ps_json("Get-MpPreference | Select-Object ThreatIDDefaultAction_Ids,ThreatIDDefaultAction_Actions,ExclusionPath")[0];
     println!("after taking it off the list: {left}");
-    // a finding Defender hasn't dealt with: the user clicks Quarantine
+    // a finding Defender hasn't dealt with: the user clicks Quarantine. (A new file: it remembers the old one as allowed.)
+    let file = dir.join("b.txt");
+    std::fs::write(&file, &eicar).unwrap();
     ps_text("Set-MpPreference -SevereThreatDefaultAction NoAction");
     for i in 0..8 {
         // Defender takes a moment to notice changed exclusions
@@ -632,7 +636,10 @@ fn a_real_threat_from_scan_to_quarantine_and_back() {
     }
     assert_eq!(count(), 1, "still allowed?");
     ps_text("Remove-MpPreference -SevereThreatDefaultAction");
-    act(&scanner::get_report("t-ex").map(|mut r| { r["detections"][0]["state"] = json!("found"); scanner::save_report(&r).unwrap(); r }).unwrap(), "fix");
+    let mut r = scanner::get_report("t-ex").unwrap();
+    r["detections"] = json!(scanner::open_threats().unwrap());
+    scanner::save_report(&r).unwrap();
+    act(&r, "fix");
     assert_eq!((file.exists(), count()), (false, 0));
     let _ = std::fs::remove_dir_all(&dir);
     for p in &left_out {
