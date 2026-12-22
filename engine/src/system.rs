@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------- installed programs
 #[derive(Clone, Debug, Serialize)]
@@ -122,22 +122,43 @@ pub fn uninstall(kind: &str, ident: &str) -> Value {
         // '/I{GUID}' opens repair, '/X{GUID}' uninstalls
         cmd = Regex::new(r"(?i)/I\s*\{").unwrap().replace_all(&cmd, "/X{").into_owned();
     }
+    cmd = quote_exe(&cmd);
+    let began = Instant::now();
     // Wait, so several uninstallers don't run at once - Windows Installer only allows one.
     let started = if prog.per_user {
-        run_as_user(&cmd, UNINSTALL_WAIT)
+        run_as_user(&cmd, UNINSTALL_WAIT).map(|_| None)
     } else {
         // cmd.exe by full path: %COMSPEC% could point elsewhere
         win::spawn_wait(&sys_exe("cmd"), &format!("/d /s /c \"{cmd}\""), UNINSTALL_WAIT).map_err(|e| e.to_string())
     };
-    if let Err(e) = started {
-        let e = if e.is_empty() { "Windows didn't start it.".to_string() } else { e };
-        return fail(format!("Couldn't open the uninstaller for {}: {e}", prog.name));
+    let code = match started {
+        Ok(code) => code,
+        Err(e) => {
+            let e = if e.is_empty() { "Windows didn't start it.".to_string() } else { e };
+            return fail(format!("Couldn't open the uninstaller for {}: {e}", prog.name));
+        }
+    };
+    let gone = !installed_programs().iter().any(|p| p.id == prog.id);
+    // what cmd says when it can't find a program
+    if !gone && matches!(code, Some(1 | 9009)) && began.elapsed() < Duration::from_secs(2) {
+        return fail(format!("The uninstaller for {} didn't open. Try Windows Settings > Apps.", prog.name));
     }
-    if installed_programs().iter().any(|p| p.id == prog.id) {
+    if !gone {
         json!({"ok": true, "removed": false, "message":
             format!("Opened the uninstaller for {} - finish its prompts if it's still open.", prog.name)})
     } else {
         json!({"ok": true, "removed": true, "message": format!("{} removed.", prog.name)})
+    }
+}
+
+/// `C:\Program Files\X\un.exe /S` -> `"C:\Program Files\X\un.exe" /S`. Many programs register it without quotes, and
+/// then cmd would look for "C:\Program".
+fn quote_exe(cmd: &str) -> String {
+    let cmd = cmd.trim();
+    let exe = exe_from_command(cmd);
+    match cmd.get(exe.len()..) {
+        Some(rest) if exe.contains(' ') && cmd.starts_with(&exe) && win::is_file(&exe) => format!("\"{exe}\"{rest}"),
+        _ => cmd.to_string(),
     }
 }
 
@@ -289,7 +310,7 @@ pub fn startup_entries() -> Vec<StartupItem> {
     let mut items = startup_list();
     for it in &mut items {
         // a file in the Startup folder is the whole command, spaces and all
-        let exe = if it.id.contains("|StartupFolder|") { it.command.clone() } else { exe_from_command(&it.command) };
+        let exe = if it.id.split('|').nth(1) == Some("StartupFolder") { it.command.clone() } else { exe_from_command(&it.command) };
         let exe = if exe.to_lowercase().ends_with(".lnk") { win::resolve_lnk(&exe).unwrap_or(exe) } else { exe };
         it.exe = resolve_exe(&exe);
     }

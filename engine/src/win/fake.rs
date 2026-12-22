@@ -158,9 +158,8 @@ fn exec(line: String) -> Output {
 pub fn run(exe: &str, args: &[&str], _timeout: Duration) -> Output {
     exec(format!("{exe} {}", args.join(" ")))
 }
-pub fn spawn_wait(exe: &str, raw_args: &str, _timeout: Duration) -> io::Result<()> {
-    exec(format!("SPAWN {exe} {raw_args}"));
-    Ok(())
+pub fn spawn_wait(exe: &str, raw_args: &str, _timeout: Duration) -> io::Result<Option<i32>> {
+    Ok(Some(exec(format!("SPAWN {exe} {raw_args}")).code))
 }
 
 // ---------------------------------------------------------------- registry

@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -43,13 +44,23 @@ pub fn newer(a: &str, b: &str) -> bool {
 
 // ---------------------------------------------------------------- the running exe
 static SELF: Mutex<Option<File>> = Mutex::new(None);
+static PIN_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// Hold our own exe open from the start so nothing can swap the file while we run. Otherwise a program could
 /// replace the exe in Downloads and PC Shield would copy the replacement into Program Files. The Program Files copy
 /// needs no pin (only admins can change it), and an update has to be able to rename it.
 pub fn pin_exe() {
     if !running_installed() {
-        *lock(&SELF) = win::open_locked(&paths::get().exe).ok();
+        let exe = paths::get().exe;
+        for _ in 0..10 {
+            match win::open_locked(&exe) {
+                Ok(f) => return *lock(&SELF) = Some(f),
+                Err(_) => std::thread::sleep(Duration::from_millis(200)),
+            }
+        }
+        // Some program has it open for changing. The app still works, but nothing gets copied into Program Files.
+        PIN_FAILED.store(true, SeqCst);
+        log(format!("another program has {} open for changing", exe.display()));
     }
 }
 
@@ -92,15 +103,22 @@ pub fn replace_file(src: &mut dyn Read, dst: &Path) -> io::Result<()> {
     r
 }
 
+/// Folder of a downloaded exe that updated itself; its old version is still there.
+const UPDATED_DIR: &str = "updated_dir";
+
 fn cleanup_old_copies() {
     let p = paths::get();
-    for dir in [p.install_dir(), p.exe.parent().map(PathBuf::from).unwrap_or_default()] {
+    let updated = settings::get_str(UPDATED_DIR).map(PathBuf::from);
+    for dir in [Some(p.install_dir()), p.exe.parent().map(PathBuf::from), updated.clone()].into_iter().flatten() {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let n = e.file_name().to_string_lossy().to_lowercase();
             if n.starts_with("pcshield.exe.") && (n.ends_with(".old") || n.ends_with(".new")) {
                 let _ = std::fs::remove_file(e.path()); // still running? next start gets it
             }
         }
+    }
+    if updated.is_some() {
+        let _ = settings::save(UPDATED_DIR, Value::Null);
     }
 }
 
@@ -114,6 +132,9 @@ pub fn ensure_installed() -> Result<()> {
     let p = paths::get();
     if running_installed() {
         return Ok(());
+    }
+    if PIN_FAILED.load(SeqCst) {
+        anyhow::bail!("Another program is holding PC Shield's exe open. Close PC Shield, open it again and retry.");
     }
     let mut held = lock(&SELF);
     let mut opened;
@@ -147,6 +168,8 @@ pub fn install_update(new: &Path, version: &str) -> Result<PathBuf> {
         // the one they downloaded: nice to have, not needed
         if let Err(e) = File::open(new).and_then(|mut f| replace_file(&mut f, &p.exe)) {
             log(format!("updating {}: {e}", p.exe.display()));
+        } else if let Some(d) = p.exe.parent() {
+            let _ = settings::save(UPDATED_DIR, json!(text(d)));
         }
     }
     Ok(p.install_exe)
@@ -304,6 +327,22 @@ pub fn secure_data_dir() -> io::Result<()> {
     Ok(())
 }
 
+/// Any program could have written these files, so only take what can't do harm. Not the lists of what to ignore or
+/// trust (they'd hide malware), nor what to "put back" in Defender.
+fn import(sub: &str, b: Vec<u8>) -> Option<Vec<u8>> {
+    const KEEP: [&str; 8] = ["theme", "close_to_tray", "tray_tip_shown", "update_auto", "vpn_default", "footprint",
+        "health_flags", "installed_version"];
+    match sub {
+        "" => {
+            let mut all: serde_json::Map<String, Value> = serde_json::from_slice(&b).ok()?;
+            all.retain(|k, _| KEEP.contains(&k.as_str()));
+            serde_json::to_vec_pretty(&all).ok()
+        }
+        "vpn" => Some(crate::vpn::without_scripts(&String::from_utf8_lossy(&b)).into_bytes()),
+        _ => Some(b),
+    }
+}
+
 /// Copy only the plain data files we understand - never links, never anything else.
 fn copy_known(from: &Path) -> usize {
     let data = paths::get().data;
@@ -322,7 +361,8 @@ fn copy_known(from: &Path) -> usize {
             }
             let dst = data.join(sub).join(&name);
             // read + write, not copy: a copy would bring the old file's permissions along
-            if !dst.exists() && std::fs::read(&src).and_then(|b| std::fs::write(&dst, b)).is_ok() {
+            let Some(b) = std::fs::read(&src).ok().and_then(|b| import(sub, b)) else { continue };
+            if !dst.exists() && std::fs::write(&dst, b).is_ok() {
                 copied += 1;
             }
         }

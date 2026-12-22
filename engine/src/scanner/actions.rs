@@ -1,6 +1,6 @@
 //! What the user picked for each finding. Nothing changes until they pick something:
 //!   fix (quarantine / uninstall / restore default / disable), skip, exclude, unexclude, trust, restore
-use super::checks::threat_files;
+use super::checks::{registry_fix, threat_files};
 use super::hold::hold_actions;
 use super::reports::{get_report, save_report, summarize};
 use super::mpcmdrun;
@@ -93,7 +93,11 @@ fn reset_hosts() -> Result<Value> {
 }
 
 fn fix(det: &Value) -> Result<Value> {
-    let f = &det["fix"];
+    let known = registry_fix(s(det, "id"));
+    let f = known.as_ref().unwrap_or(&det["fix"]);
+    if known.is_none() && f.get("hive").is_some() {
+        return Ok(fail("PC Shield doesn't know how to undo this one."));
+    }
     let reg = || Hive::parse(s(f, "hive")).context("Unknown registry location.");
     if let Some(set) = f["action"].as_array() {
         let val = match set.get(1) {

@@ -27,6 +27,7 @@ pub fn get(url: &str, accept: &str, timeout: Duration) -> Result<Reply, String> 
         .proxy(proxy) // Windows' own setting, not a variable a program could change
         .timeout_connect(Some(timeout))
         .timeout_recv_response(Some(timeout))
+        .timeout_per_read(Some(timeout)) // a connection that died mid-download must not hang forever
         .user_agent(format!("PCShield/{} (+https://github.com/{})", crate::VERSION, crate::REPO))
         .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
         .build()

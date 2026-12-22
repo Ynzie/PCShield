@@ -729,7 +729,7 @@ async function viewShred(el) {
   const pollWipe = async () => {
     const w = await api.wipe_state();
     if (!el.isConnected || !w || w.error) return;
-    $('#wst').innerHTML = w.running ? `<span class="spinner"></span> Wiping ${w.drive}: · ${fmtDur(w.elapsed)}` : w.finished ? `<span class="good">Finished ${esc(w.finished)}</span>` : '';
+    $('#wst').innerHTML = w.running ? `<span class="spinner"></span> Wiping ${w.drive}: · ${fmtDur(w.elapsed)}` : w.wipe_error ? `<span class="bad">${esc(w.wipe_error)}</span>` : w.finished ? `<span class="good">Finished ${esc(w.finished)}</span>` : '';
     $('#wf').disabled = w.running;
     if (w.running) setTimeout(pollWipe, 2000);
   };

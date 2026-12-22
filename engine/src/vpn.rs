@@ -74,6 +74,16 @@ pub fn status() -> Value {
         "connected": all.iter().find(|t| t.connected).map(|t| &t.name), "tunnels": all})
 }
 
+/// Pre/PostUp/Down run commands as SYSTEM if WireGuard's script setting is ever turned on. A VPN config from the
+/// internet never needs them.
+pub fn without_scripts(conf: &str) -> String {
+    let script = |l: &str| {
+        let k = l.split('=').next().unwrap_or("").trim().to_lowercase();
+        matches!(k.as_str(), "preup" | "postup" | "predown" | "postdown")
+    };
+    conf.lines().filter(|l| !script(l)).collect::<Vec<_>>().join("\n")
+}
+
 pub fn import_config(path: &Path) -> Result<Value> {
     let base = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let clean = Regex::new(r"[^A-Za-z0-9_=+.-]").unwrap().replace_all(&base, "-").into_owned();
@@ -85,18 +95,9 @@ pub fn import_config(path: &Path) -> Result<Value> {
     if !conf.contains("[Interface]") || !conf.contains("[Peer]") {
         return Ok(fail("That isn't a WireGuard .conf file."));
     }
-    // Pre/PostUp/Down run commands as SYSTEM if WireGuard's script setting is ever turned on. A VPN config from the
-    // internet never needs them.
-    let conf: Vec<&str> = conf
-        .lines()
-        .filter(|l| {
-            let k = l.split('=').next().unwrap_or("").trim().to_lowercase();
-            !matches!(k.as_str(), "preup" | "postup" | "predown" | "postdown")
-        })
-        .collect();
     let dest = config(&name);
     // the folder is already admin-only, so the key is never readable by anyone else, even for a moment
-    std::fs::write(&dest, conf.join("\n")).context("Couldn't save the config")?;
+    std::fs::write(&dest, without_scripts(conf)).context("Couldn't save the config")?;
     install::restrict_file(&dest);
     if settings::get("vpn_default").is_null() {
         settings::save("vpn_default", json!(name))?;
@@ -111,6 +112,9 @@ pub fn remove_config(name: &str) -> Result<Value> {
     let off = disconnect(Some(name));
     if off["ok"] != json!(true) {
         return Ok(off); // deleting the config of a running tunnel would leave it on with no way to turn it off here
+    }
+    if wireguard_exe().is_some() {
+        let _ = wireguard(&["/uninstalltunnelservice", name]); // one that isn't running can still be installed
     }
     std::fs::remove_file(config(name)).context("Couldn't delete the config")?;
     if settings::get_str("vpn_default").as_deref() == Some(name) {

@@ -1,7 +1,7 @@
 //! Before the window: safe surroundings, one copy at a time, the data folder.
 use crate::{desktop, shell};
 use pcshield_engine::util::log;
-use pcshield_engine::{install, paths, scanner, win};
+use pcshield_engine::{install, paths, scanner};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -42,15 +42,31 @@ fn clean_environment() {
 
 /// Before anything reads reports or settings: make the data folder admin-only, bring over 1.2's data, and put
 /// Defender back if a scan was interrupted.
-fn prepare_data() {
-    if win::is_admin() {
-        if let Err(e) = install::secure_data_dir() {
-            log(format!("securing the data folder: {e}"));
-        } else if let Err(e) = install::migrate_old_data() {
-            log(format!("moving 1.2's data: {e:#}"));
-        }
+///
+/// If the folder can't be protected we stop: everything in it is acted on with admin rights.
+fn prepare_data() -> Result<(), String> {
+    install::secure_data_dir().map_err(|e| {
+        format!(
+            "PC Shield couldn't protect its data folder:\n{}\n\n{e}\n\nAnother program may have a file in it open. \
+             Restart the PC and try again.",
+            paths::get().data.display()
+        )
+    })?;
+    if let Err(e) = install::migrate_old_data() {
+        log(format!("moving 1.2's data: {e:#}"));
     }
     scanner::recover();
+    Ok(())
+}
+
+pub fn window_failed(e: &str) {
+    log(format!("window failed to start: {e}"));
+    desktop::error_box(&format!(
+        "PC Shield couldn't open its window.\n\nInstall the Microsoft Edge WebView2 Runtime (free, from microsoft.com) and \
+         try again. Right-click its installer and pick \"Run as administrator\" so it installs for the whole PC.\n\n\
+         Details were saved to {}",
+        paths::get().log().display()
+    ));
 }
 
 pub fn run() {
@@ -64,9 +80,11 @@ pub fn run() {
     let after = |a: &str| args.iter().position(|x| x == a).map(|i| args.get(i + 1).cloned().unwrap_or_default());
 
     if let Some(kind) = after("--scan") {
-        prepare_data();
+        if prepare_data().is_err() {
+            return; // nobody is looking at 3 am: no message box
+        }
         if let Err(e) = scanner::headless_scan(&kind) {
-            log(format!("scheduled scan failed: {e:#}")); // nobody is looking at 3 am: no message box
+            log(format!("scheduled scan failed: {e:#}"));
         }
         return;
     }
@@ -79,14 +97,14 @@ pub fn run() {
         }
         return;
     };
-    prepare_data();
+    if let Err(e) = prepare_data() {
+        if !mode.hidden {
+            desktop::error_box(&e);
+        }
+        return;
+    }
     std::thread::spawn(install::startup_maintenance);
     if let Err(e) = shell::open(mode, one) {
-        log(format!("window failed to start: {e}"));
-        desktop::error_box(&format!(
-            "PC Shield couldn't open its window.\n\nInstall the Microsoft Edge WebView2 Runtime (free, from microsoft.com) \
-             and try again.\n\nDetails were saved to {}",
-            paths::get().log().display()
-        ));
+        window_failed(&e);
     }
 }

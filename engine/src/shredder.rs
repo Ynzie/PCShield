@@ -290,6 +290,7 @@ pub struct Wipe {
     drive: Option<char>,
     started: Option<f64>,
     finished: Option<String>,
+    wipe_error: Option<String>, // not "error": the page takes that for a failed call
     elapsed: u64,
 }
 
@@ -305,10 +306,14 @@ pub fn wipe_free_space(letter: &str) -> Value {
     }
     *w = Some(Wipe { running: true, drive: Some(l), started: Some(epoch()), ..Default::default() });
     std::thread::spawn(move || {
-        run("cipher", &[&format!("/w:{l}:\\")], Duration::from_secs(24 * 3600));
+        let r = run("cipher", &[&format!("/w:{l}:\\")], Duration::from_secs(24 * 3600));
         if let Some(w) = lock(&WIPE).as_mut() {
             w.running = false;
             w.finished = Some(now_minutes());
+            if r.code != 0 {
+                log(format!("wiping {l}: {} {}", r.out.trim(), r.err.trim()));
+                w.wipe_error = Some(format!("Couldn't finish wiping {l}: (details in pcshield.log)."));
+            }
         }
     });
     ok()

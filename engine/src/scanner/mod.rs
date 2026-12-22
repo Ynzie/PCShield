@@ -96,6 +96,12 @@ impl ScanLock {
 
 impl Drop for ScanLock {
     fn drop(&mut self) {
+        unlock_scan();
+    }
+}
+
+fn unlock_scan() {
+    if other_scan().is_none() {
         let _ = std::fs::remove_file(paths::get().scan_lock());
     }
 }
@@ -203,7 +209,7 @@ fn steps(kind: &str, path: Option<&str>) -> Vec<Step> {
 /// Runs Defender. Returns what the report should say about it ("" = all fine).
 fn run_defender(kind: &str, path: Option<&str>) -> String {
     ps_timeout("Update-MpSignature -ErrorAction SilentlyContinue", Duration::from_secs(300));
-    let held = hold_actions(&review_mode());
+    let held = hold::hold_for_scan(&review_mode());
     let steps = steps(kind, path);
     with(|s| s.steps = steps.len());
     let mut err = String::new();
@@ -219,7 +225,23 @@ fn run_defender(kind: &str, path: Option<&str>) -> String {
             s.progress = 15 + (65 * i / steps.len()) as u32;
         });
         let watching = Progress::start(step.total);
-        let r = ps_timeout(&step.cmd, Duration::from_secs(12 * 3600));
+        let (over, step_over) = mpsc::channel::<()>();
+        let r = std::thread::scope(|sc| {
+            // A cancel clicked while Defender was still starting finds no scan to stop: keep asking.
+            sc.spawn(move || {
+                let mut asked = false;
+                while let Err(mpsc::RecvTimeoutError::Timeout) = step_over.recv_timeout(Duration::from_secs(5)) {
+                    let cancel = with(|s| s.cancel);
+                    if cancel && asked {
+                        run(&mpcmdrun(), &["-Scan", "-Cancel"], Duration::from_secs(60));
+                    }
+                    asked = cancel;
+                }
+            });
+            let r = ps_timeout(&step.cmd, Duration::from_secs(12 * 3600));
+            drop(over);
+            r
+        });
         drop(watching);
         if r.code != 0 && !with(|s| s.cancel) {
             err = if r.err.trim().is_empty() { "Defender couldn't finish the scan.".into() } else { r.err.trim().into() };
@@ -358,11 +380,14 @@ pub fn cancel_scan() -> Value {
 }
 
 /// Call before the app exits: a scan in progress stops, and Defender goes back to acting on its own.
-pub fn shutdown() {
+/// `hurry`: Windows is shutting down and gives us a few seconds, so only put Defender back.
+pub fn shutdown(hurry: bool) {
     if with(|s| s.running) {
         with(|s| s.cancel = true);
-        run(&mpcmdrun(), &["-Scan", "-Cancel"], Duration::from_secs(15));
-        let _ = std::fs::remove_file(paths::get().scan_lock());
+        if !hurry {
+            run(&mpcmdrun(), &["-Scan", "-Cancel"], Duration::from_secs(15));
+        }
+        unlock_scan();
     }
     hold::release_ours();
 }
@@ -375,7 +400,8 @@ pub fn headless_scan(kind: &str) -> Result<()> {
     Ok(())
 }
 
-/// Defender's command-line tool: the newest version in its own folder.
+/// Defender's command-line tool: the newest version in its own folder. Without Defender that folder could be made by
+/// anyone, so it has to be Microsoft's own.
 pub fn mpcmdrun() -> String {
     let p = paths::get();
     let platform = format!("{}\\Microsoft\\Windows Defender\\Platform", p.program_data);
@@ -387,6 +413,10 @@ pub fn mpcmdrun() -> String {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|v| win::is_file(&format!("{platform}\\{v}\\MpCmdRun.exe")))
         .max_by_key(|v| version(v))
+        .filter(|v| {
+            let exe = format!("{platform}\\{v}\\MpCmdRun.exe");
+            win::signatures(&[exe]).into_values().any(|(status, by)| status == "Valid" && by.starts_with("Microsoft "))
+        })
         .map_or_else(|| format!("{}\\Windows Defender\\MpCmdRun.exe", p.program_files),
             |v| format!("{platform}\\{v}\\MpCmdRun.exe"))
 }

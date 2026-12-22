@@ -101,6 +101,29 @@ fn registry_roundtrip() {
 }
 
 #[test]
+fn odd_registry_values_are_not_skipped() {
+    let _pc = pc();
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::System::Registry::*;
+    let path = format!(r"Software\PCShieldTest\{}", random_hex(4));
+    win::reg_set(Hive::HKCU, &path, "plain", &RegVal::str("a")).unwrap();
+    unsafe {
+        let mut k = HKEY::default();
+        assert!(RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(&path), None, KEY_SET_VALUE, &mut k).is_ok());
+        let name = [b'x' as u16, 0xD800, 0]; // not proper text
+        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        assert!(RegSetValueExW(k, PCWSTR(name.as_ptr()), None, REG_SZ, Some(&utf16("hidden\0"))).is_ok());
+        assert!(RegSetValueExW(k, &HSTRING::from("junk"), None, REG_SZ, Some(&utf16("explorer.exe\0junk\0"))).is_ok());
+        assert!(RegSetValueExW(k, &HSTRING::from("big"), None, REG_SZ, Some(&utf16(&"b".repeat(9000)))).is_ok());
+        let _ = RegCloseKey(k);
+    }
+    let v = win::reg_values(Hive::HKCU, &path);
+    let has = |t: &str| v.iter().any(|x| x.1.to_string() == t);
+    assert!(v.len() == 4 && has("a") && has("hidden") && has("explorer.exe") && has(&"b".repeat(9000)), "{v:?}");
+    ps("Remove-Item HKCU:\\Software\\PCShieldTest -Recurse");
+}
+
+#[test]
 fn signatures_match_powershell() {
     let sys = paths::get().system32;
     let mut files: Vec<String> = ["notepad.exe", "cmd.exe", "kernel32.dll", "curl.exe", "drivers\\etc\\hosts"]
@@ -169,6 +192,14 @@ fn defender_settings_match_powershell() {
     scanner::defender_detections(None).unwrap();
 }
 
+/// Not a check by itself: the next one runs it as a separate process.
+#[test]
+#[ignore]
+fn helper_holds_and_dies() {
+    std::mem::forget(scanner::hold_actions("all"));
+    std::process::exit(7);
+}
+
 #[test]
 fn review_mode_holds_and_restores_defender() {
     let _pc = pc();
@@ -187,19 +218,29 @@ fn review_mode_holds_and_restores_defender() {
         assert_eq!(read(), [9; 4]);
     }
     assert_eq!(task(), "SYSTEM");
-    // what a restart mid-scan would do: the task alone puts Defender back, then removes itself
-    ps("Start-ScheduledTask -TaskName 'PC Shield Restore Defender'");
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !task().is_empty() && std::time::Instant::now() < end {
-        std::thread::sleep(std::time::Duration::from_secs(1));
+    // while we're running, the task leaves the hold alone
+    let run_task = || {
+        ps("Start-ScheduledTask -TaskName 'PC Shield Restore Defender'; Start-Sleep 2; \
+            while ((Get-ScheduledTask -TaskName 'PC Shield Restore Defender' -ErrorAction SilentlyContinue).State -eq 'Running') { Start-Sleep 1 }")
+    };
+    run_task();
+    if h.ok {
+        assert_eq!(read(), [9; 4], "the task ended a hold that's in use");
     }
-    assert_eq!(task(), "", "the task didn't finish");
-    assert_eq!(read(), before);
     drop(h);
     assert_eq!(read(), before);
-    drop(scanner::hold_actions("all"));
+    assert_eq!(task(), "");
+    // a process that dies mid-scan: the task alone puts Defender back, then removes itself
+    let me = std::env::current_exe().unwrap();
+    let died = std::process::Command::new(me).args(["--exact", "helper_holds_and_dies", "--ignored"]).status().unwrap();
+    assert_eq!(died.code(), Some(7));
+    println!("after dying: {:?}", read());
+    assert_eq!(task(), "SYSTEM");
+    run_task();
     assert_eq!(read(), before);
     assert_eq!(task(), "");
+    scanner::recover();
+    assert_eq!(read(), before);
     assert!(settings::get("defender_hold").is_null());
     ps("Remove-MpPreference -LowThreatDefaultAction");
 }
@@ -452,4 +493,43 @@ fn every_page_answers() {
     println!("remote: {}", privacy::remote_access());
     println!("vpn: {}", vpn::status());
     privacy::device_usage("webcam").unwrap();
+}
+
+/// On a small virtual disk, so it takes seconds.
+#[test]
+fn free_space_wipe_reports_success_and_failure() {
+    let _pc = pc();
+    let dir = scratch("wipe");
+    let vhd = text(&dir.join("small.vhd"));
+    let disk = |what: &str| {
+        let f = dir.join("dp.txt");
+        std::fs::write(&f, format!("select vdisk file=\"{vhd}\"\r\n{what}\r\n")).unwrap();
+        run("diskpart", &["/s", &text(&f)], std::time::Duration::from_secs(120))
+    };
+    let f = dir.join("make.txt");
+    std::fs::write(&f, format!("create vdisk file=\"{vhd}\" maximum=40\r\nattach vdisk\r\ncreate partition primary\r\nformat fs=ntfs quick\r\nassign letter=W\r\n")).unwrap();
+    let made = run("diskpart", &["/s", &text(&f)], std::time::Duration::from_secs(120));
+    assert_eq!(made.code, 0, "{}", made.out);
+    let wipe = |l: &str| {
+        shredder::wipe_free_space(l);
+        loop {
+            let w = serde_json::to_value(shredder::wipe_state()).unwrap();
+            if w["running"] == false {
+                return w;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    };
+    let good = wipe("W");
+    disk("detach vdisk");
+    let bad = wipe("W"); // the drive is gone
+    let _ = std::fs::remove_dir_all(dir);
+    println!("{good}\n{bad}");
+    assert!(good["wipe_error"].is_null(), "{good}");
+    assert!(bad["wipe_error"].is_string(), "{bad}");
+}
+
+#[test]
+fn protected_copy_is_where_older_versions_put_it() {
+    assert!(text(&paths::get().install_exe).ends_with(r"Program Files\PC Shield\PCShield.exe"));
 }

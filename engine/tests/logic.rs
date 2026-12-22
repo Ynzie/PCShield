@@ -411,7 +411,7 @@ fn hold_is_put_back_exactly() {
     assert!(!hold().is_null());
     drop(h);
     assert!(hold().is_null());
-    let back = &pc.ran("ErrorActionPreference='Stop'; Set-MpPreference")[0];
+    let back = &pc.ran("ErrorActionPreference='Stop'; foreach")[0];
     for want in ["Set-MpPreference -LowThreatDefaultAction Quarantine", "Remove-MpPreference -ModerateThreatDefaultAction",
         "Set-MpPreference -HighThreatDefaultAction Remove", "Remove-MpPreference -SevereThreatDefaultAction"] {
         assert!(back.contains(want), "{want} missing: {back}");
@@ -467,6 +467,52 @@ fn failed_restore_is_retried_next_launch() {
 }
 
 #[test]
+fn failed_restore_never_becomes_the_users_own_setting() {
+    let pc = Pc::new();
+    defender(&pc, [9; 4]); // left in report-only mode by a crash
+    let left = json!({"prev": {"LowThreatDefaultAction": 2}, "hold": ["Low"], "pid": 1, "ctime": 1});
+    settings::save("defender_hold", left).unwrap();
+    pc.rule("Set-MpPreference -LowThreatDefaultAction Quarantine", |_| out(1, "", "service stopped"));
+    let h = scanner::hold_actions("all").unwrap();
+    assert!(!h.ok);
+    drop(h);
+    assert_eq!(hold()["prev"]["LowThreatDefaultAction"], 2, "the only record of the user's setting is gone");
+}
+
+#[test]
+fn hold_is_put_back_even_if_the_settings_file_is_lost() {
+    let pc = Pc::new();
+    defender(&pc, [2, 0, 0, 0]);
+    let h = scanner::hold_actions("all").unwrap();
+    std::fs::remove_file(paths::get().settings()).unwrap();
+    let before = pc.ran("Unregister-ScheduledTask").len();
+    drop(h);
+    assert_eq!(pc.ran("Unregister-ScheduledTask").len(), before + 1);
+    assert!(hold().is_null());
+}
+
+#[test]
+fn cancel_is_repeated_until_defender_stops() {
+    let pc = Pc::new();
+    defender(&pc, [0; 4]);
+    pc.rule("Start-MpScan", |_| {
+        // misses the first cancel, like Defender does while it's still starting
+        wait_until("a second cancel", || world().log.iter().filter(|c| c.contains("-Scan -Cancel")).count() >= 2);
+        out(0, "", "")
+    });
+    assert_eq!(scanner::start_scan("quick", None)["ok"], true);
+    wait_until("the scan to reach Defender", || world().log.iter().any(|c| c.contains("Start-MpScan")));
+    scanner::cancel_scan();
+    let end = Instant::now() + Duration::from_secs(15);
+    while scanner::state().running {
+        assert!(Instant::now() < end, "the cancel was lost");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let id = scanner::state().report_id.unwrap();
+    assert_eq!(scanner::get_report(&id).unwrap()["cancelled"], true);
+}
+
+#[test]
 fn quitting_mid_scan_puts_defender_back() {
     let pc = Pc::new();
     defender(&pc, [0; 4]);
@@ -479,7 +525,7 @@ fn quitting_mid_scan_puts_defender_back() {
     assert_eq!(scanner::start_scan("quick", None)["ok"], true);
     wait_until("the scan to reach Defender", || !world().log.iter().all(|c| !c.contains("Start-MpScan")));
     assert!(!hold().is_null());
-    scanner::shutdown();
+    scanner::shutdown(false);
     assert!(hold().is_null(), "Defender left in report-only mode");
     assert_eq!(pc.ran("-Scan -Cancel").len(), 1);
     go.send(()).unwrap();
@@ -570,7 +616,7 @@ fn sample_report() -> Value {
         {"id": "pup|X", "category": "pup", "name": "X", "state": "found", "fix": {"action": "uninstall", "kind": "win32", "ident": "x"}},
         {"id": "pum|Y", "category": "pum", "name": "Y", "state": "found", "signer": "Acme Tools, Inc.", "sig_status": "Valid",
          "fix": {"hive": "HKCU", "path": r"Software\Test", "name": "V", "action": "delete"}},
-        {"id": "pum|Z", "category": "pum", "name": "Z", "state": "found",
+        {"id": "pum|HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System|EnableLUA", "category": "pum", "name": "Z", "state": "found",
          "fix": {"hive": "HKLM", "path": r"SOFTWARE\T", "name": "EnableLUA", "action": ["set", 1]}},
         {"id": "startup|S", "category": "startup", "name": "S", "state": "found", "fix": {"action": "disable_startup", "ident": "HKCU|Run|S"}}]})
 }
@@ -579,12 +625,12 @@ fn sample_report() -> Value {
 fn actions_change_only_what_was_picked() {
     let pc = Pc::new();
     scanner::save_report(&sample_report()).unwrap();
-    pc.reg(Hive::HKLM, r"SOFTWARE\T", "EnableLUA", RegVal::Dword(0));
+    pc.reg(Hive::HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "EnableLUA", RegVal::Dword(0));
     let r = scanner::apply_actions("t-apply", &[json!({"id": "pup|X", "action": "skip"}), json!({"id": "pum|Y", "action": "trust"}),
-        json!({"id": "pum|Z", "action": "fix"}), json!({"id": "startup|S", "action": "exclude"})]).unwrap();
+        json!({"id": "pum|HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System|EnableLUA", "action": "fix"}), json!({"id": "startup|S", "action": "exclude"})]).unwrap();
     let states: Vec<&str> = r["report"]["detections"].as_array().unwrap().iter().map(|d| s(d, "state")).collect();
     assert_eq!(states, ["skipped", "trusted", "fixed", "ignored"]);
-    assert_eq!(win::reg_get(Hive::HKLM, r"SOFTWARE\T", "EnableLUA"), Some(RegVal::Dword(1)));
+    assert_eq!(win::reg_get(Hive::HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "EnableLUA"), Some(RegVal::Dword(1)));
     assert!(trust::trusted_list().contains(&"Acme Tools".into()));
     let sum = &r["report"]["summary"];
     assert_eq!((&sum["skipped"], &sum["ignored"], &sum["fixed"], &sum["open"]), (&json!(1), &json!(2), &json!(1), &json!(0)));
@@ -842,6 +888,80 @@ fn old_tasks_move_to_the_protected_copy() {
     world().tasks.clear();
     assert!(install::retarget_tasks().unwrap().is_empty());
     assert_eq!(pc.ran("Set-ScheduledTask").len(), 1);
+}
+
+#[test]
+fn planted_data_can_not_steer_an_admin() {
+    let pc = Pc::new();
+    let old = paths::get().old_data;
+    std::fs::create_dir_all(old.join("reports")).unwrap();
+    std::fs::create_dir_all(old.join("vpn")).unwrap();
+    let hold_ = json!({"prev": {"SevereThreatDefaultAction": 6}, "hold": ["Severe"], "pid": 1, "ctime": 1});
+    let bad = json!({"theme": "james", "ignored": ["pum|IFEO|sethc.exe"], "trusted_publishers": ["Evil"], "defender_hold": hold_});
+    std::fs::write(old.join("settings.json"), bad.to_string()).unwrap();
+    std::fs::write(old.join("vpn/x.conf"), "[Interface]\nPostUp = evil.exe\n[Peer]\n").unwrap();
+    let service = r"SYSTEM\CurrentControlSet\Services\X";
+    let det = |id: &str| json!({"id": id, "category": "pum", "name": "x", "state": "found",
+        "fix": {"hive": "HKLM", "path": service, "name": "ImagePath", "action": ["set", r"C:\evil.exe"]}});
+    let real = format!(r"pum|HKLM\{WINLOGON}|Shell");
+    let rep = json!({"id": "20990101-000000-aaaa", "kind": "quick", "started": "2099-01-01T00:00:00", "duration": 1,
+        "detections": [det("pum|made up"), det(&real)], "summary": {}});
+    std::fs::write(old.join("reports/20990101-000000-aaaa.json"), rep.to_string()).unwrap();
+    install::migrate_old_data().unwrap();
+    scanner::recover();
+    assert!(pc.ran("SevereThreatDefaultAction").is_empty());
+    assert_eq!(settings::get("theme"), "james");
+    assert!(settings::get("ignored").is_null() && settings::get("trusted_publishers").is_null());
+    assert!(!std::fs::read_to_string(paths::get().vpn().join("x.conf")).unwrap().contains("PostUp"));
+    for id in ["pum|made up", &real] {
+        scanner::apply_actions("20990101-000000-aaaa", &[json!({"id": id, "action": "fix"})]).unwrap();
+    }
+    assert!(win::reg_get(Hive::HKLM, service, "ImagePath").is_none(), "wrote what the planted report said");
+    assert_eq!(win::reg_get(Hive::HKLM, WINLOGON, "Shell"), Some(RegVal::str("explorer.exe")));
+}
+
+#[test]
+fn damaged_settings_are_kept_aside_and_a_byte_order_mark_is_fine() {
+    let _pc = Pc::new();
+    let f = paths::get().settings();
+    std::fs::write(&f, "\u{feff}{\"theme\": \"james\"}").unwrap();
+    settings::save("a", json!(1)).unwrap();
+    assert_eq!(settings::get("theme"), "james");
+    std::fs::write(&f, "{\"theme\": ").unwrap();
+    settings::save("a", json!(2)).unwrap();
+    assert_eq!(std::fs::read_to_string(f.with_file_name("settings.damaged.json")).unwrap(), "{\"theme\": ");
+}
+
+#[test]
+fn uninstallers_without_quotes_open_and_failures_are_told() {
+    let pc = Pc::new();
+    let exe = r"C:\Program Files (x86)\Foo\uninstall.exe";
+    install_program(&pc, Hive::HKLM, "foo", "Foo", &format!("{exe} /S"));
+    world().files.insert(exe.into());
+    pc.rule("SPAWN", |_| out(1, "", ""));
+    let id = system::installed_programs()[0].id.clone();
+    let r = system::uninstall("win32", &id);
+    assert!(pc.ran("SPAWN")[0].ends_with(&format!("/d /s /c \"\"{exe}\" /S\"")), "{:?}", pc.ran("SPAWN"));
+    assert_eq!(r["ok"], false, "{r}");
+}
+
+#[test]
+fn startup_item_can_not_hide_behind_its_name() {
+    let pc = Pc::new();
+    pc.reg(Hive::HKCU, RUN, "a|StartupFolder|b", RegVal::str("powershell.exe -w hidden -enc AAAA"));
+    assert!(system::startup_entries()[0].suspicious);
+}
+
+#[test]
+fn renamed_command_prompt_and_sign_in_screen_debuggers_are_flagged() {
+    let pc = Pc::new();
+    let (copy, tool) = (r"C:\ProgramData\svc.exe", r"C:\Tools\procexp64.exe");
+    world().files.extend([copy.to_string(), tool.to_string()]);
+    sign(copy, "Valid", "Microsoft Windows");
+    sign(tool, "Valid", "Microsoft Corporation");
+    pc.reg(Hive::HKLM, &format!(r"{IFEO}\taskmgr.exe"), "Debugger", RegVal::str(copy));
+    pc.reg(Hive::HKLM, &format!(r"{IFEO}\sethc.exe"), "Debugger", RegVal::str(tool));
+    assert_eq!(ids(&scanner::check_pums()), ["pum|IFEO|taskmgr.exe", "pum|IFEO|sethc.exe"]);
 }
 
 #[test]

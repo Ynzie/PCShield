@@ -96,22 +96,14 @@ pub fn check_pums() -> Vec<Value> {
     let mut found = vec![];
     for r in &RULES {
         let Some(v) = win::reg_get(r.hive, r.path, r.name).filter(|v| is_bad(&r.bad, v)) else { continue };
-        let at = format!("{}\\{}", r.hive.name(), r.path);
-        let action = match r.fix {
-            Fix::Delete => json!("delete"),
-            Fix::Num(n) => json!(["set", n]),
-            Fix::Shell => json!(["set", "explorer.exe"]),
-            Fix::Userinit => json!(["set", format!("{},", userinit())]),
-        };
-        found.push(json!({"id": format!("pum|{at}|{}", r.name), "category": "pum", "name": r.title,
-            "location": format!("{at}\\{} = {v}", r.name),
-            "fix": {"hive": r.hive.name(), "path": r.path, "name": r.name, "action": action}}));
+        found.push(json!({"id": rule_id(r), "category": "pum", "name": r.title,
+            "location": format!("{}\\{}\\{} = {v}", r.hive.name(), r.path, r.name), "fix": rule_fix(r)}));
     }
     for exe in WATCHED_EXES {
-        let path = format!("{IFEO}\\{exe}");
+        let path = ifeo(exe);
         let Some(dbg) = win::reg_get(HKLM, &path, "Debugger").map(|v| v.to_string()).filter(|d| !d.is_empty()) else { continue };
         let (status, signer) = trust::identify(&system::exe_from_command(&dbg), "Path");
-        if trust::is_trusted(&signer, &status) && !runs_something_else(&dbg) {
+        if trust::is_trusted(&signer, &status) && !SIGN_IN_SCREEN.contains(exe) && !runs_something_else(&dbg, &signer) {
             continue; // e.g. Process Explorer replacing Task Manager
         }
         let note = if signer.is_empty() {
@@ -119,18 +111,54 @@ pub fn check_pums() -> Vec<Value> {
         } else {
             format!("Points to a program signed by {signer} ({status}).")
         };
-        found.push(json!({"id": format!("pum|IFEO|{exe}"), "category": "pum",
+        found.push(json!({"id": ifeo_id(exe), "category": "pum",
             "name": format!("{exe} hijacked (Image File Execution Options)"),
             "location": format!("HKLM\\{path}\\Debugger = {dbg}"), "signer": signer, "sig_status": status, "note": note,
-            "fix": {"hive": "HKLM", "path": path, "name": "Debugger", "action": "delete"}}));
+            "fix": ifeo_fix(exe)}));
     }
     found.extend(check_hosts());
     found.extend(check_defender_exclusions());
     found
 }
 
-/// cmd.exe and friends are signed by Microsoft, but as a "debugger" they are the classic sign-in screen backdoor.
-fn runs_something_else(cmd: &str) -> bool {
+fn rule_id(r: &Rule) -> String {
+    format!("pum|{}\\{}|{}", r.hive.name(), r.path, r.name)
+}
+fn rule_fix(r: &Rule) -> Value {
+    let action = match r.fix {
+        Fix::Delete => json!("delete"),
+        Fix::Num(n) => json!(["set", n]),
+        Fix::Shell => json!(["set", "explorer.exe"]),
+        Fix::Userinit => json!(["set", format!("{},", userinit())]),
+    };
+    json!({"hive": r.hive.name(), "path": r.path, "name": r.name, "action": action})
+}
+fn ifeo(exe: &str) -> String {
+    format!("{IFEO}\\{exe}")
+}
+fn ifeo_id(exe: &str) -> String {
+    format!("pum|IFEO|{exe}")
+}
+fn ifeo_fix(exe: &str) -> Value {
+    json!({"hive": "HKLM", "path": ifeo(exe), "name": "Debugger", "action": "delete"})
+}
+
+/// How to undo a registry finding. Looked up by the finding's ID instead of read from the report: the report could
+/// have been planted before PC Shield first ran, and this writes to the registry as admin.
+pub(super) fn registry_fix(id: &str) -> Option<Value> {
+    let rule = RULES.iter().find(|r| rule_id(r) == id).map(rule_fix);
+    rule.or_else(|| WATCHED_EXES.iter().find(|e| ifeo_id(e) == id).map(|e| ifeo_fix(e)))
+}
+
+/// These can be opened from the sign-in screen, as SYSTEM. Nothing has a good reason to replace them.
+const SIGN_IN_SCREEN: [&str; 6] = ["utilman.exe", "sethc.exe", "osk.exe", "magnify.exe", "narrator.exe", "displayswitch.exe"];
+
+/// cmd.exe and friends are signed by Microsoft, but as a "debugger" they are a classic backdoor - also when renamed,
+/// so none of Windows' own programs count.
+fn runs_something_else(cmd: &str, signer: &str) -> bool {
+    if signer.starts_with("Microsoft Windows") {
+        return true;
+    }
     let exe = base_name(&system::exe_from_command(cmd)).to_lowercase();
     ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe",
         "regsvr32.exe", "explorer.exe", "taskmgr.exe"].contains(&exe.as_str())

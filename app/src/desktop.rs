@@ -1,9 +1,11 @@
 //! Window things Tauri has no call for.
 use pcshield_engine::themes::Theme;
 use pcshield_engine::util::log;
-use pcshield_engine::{paths, themes};
+use pcshield_engine::win::{self, Hive};
+use pcshield_engine::{install, paths, themes};
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use windows::core::{w, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -28,6 +30,17 @@ pub fn error_box(text: &str) {
 
 pub fn shutting_down() -> bool {
     unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+}
+
+/// Folder of the WebView2 runtime installed for the whole PC, where only admins can change it.
+pub fn webview_runtime() -> Option<PathBuf> {
+    let key = r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\ClientState\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+    let registered = win::reg_get(Hive::HKLM, key, "EBWebView").and_then(|v| v.as_str().map(PathBuf::from));
+    let version = |p: &PathBuf| install::version_parts(&p.file_name()?.to_string_lossy());
+    let mut found: Vec<PathBuf> = std::fs::read_dir(format!("{}\\Microsoft\\EdgeWebView\\Application", paths::get().program_files_x86))
+        .into_iter().flatten().flatten().map(|e| e.path()).filter(|p| version(p).is_some()).collect();
+    found.sort_by_key(version);
+    registered.into_iter().chain(found.into_iter().rev()).find(|p| p.join("msedgewebview2.exe").is_file())
 }
 
 // ---------------------------------------------------------------- one copy at a time

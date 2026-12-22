@@ -207,6 +207,7 @@ fn add_window(shell: &Shared, mode: &Mode) -> tauri::Result<()> {
         .center()
         .maximized(!mode.hidden)
         .visible(false) // shown below, once it has its colors
+        .theme(Some(tauri::Theme::Dark)) // or the title bar turns light when a Windows setting changes
         .background_color(Color((c >> 16) as u8, (c >> 8) as u8, c as u8, 255))
         .data_directory(paths::get().data.join("webview")) // admin-only, like everything we trust
         .incognito(true)
@@ -248,7 +249,10 @@ fn add_window(shell: &Shared, mode: &Mode) -> tauri::Result<()> {
 }
 
 pub fn open(mode: Mode, one: OnlyCopy) -> Result<(), String> {
-    tauri::webview_version().map_err(|e| format!("no WebView2 runtime: {e}"))?;
+    // The usual search also accepts a runtime registered by the user's own programs, whose code would run as admin.
+    let runtime = desktop::webview_runtime().ok_or("no WebView2 runtime installed for all users")?;
+    std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", &runtime);
+    tauri::webview_version().map_err(|e| format!("WebView2 runtime in {}: {e}", runtime.display()))?;
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![call, selftest_done])
@@ -263,7 +267,10 @@ pub fn open(mode: Mode, one: OnlyCopy) -> Result<(), String> {
             if let Err(e) = add_tray(&shell) {
                 log(format!("tray icon: {e}")); // without it the X button quits
             }
-            add_window(&shell, &mode)?;
+            if let Err(e) = add_window(&shell, &mode) {
+                crate::start::window_failed(&e.to_string());
+                std::process::exit(1); // returning the error here would end in a crash without a message
+            }
             let s = shell.clone();
             one.on_show(move || s.show());
             if mode.selftest.is_none() {
@@ -275,7 +282,7 @@ pub fn open(mode: Mode, one: OnlyCopy) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     app.run(|_, e| {
         if let RunEvent::Exit = e {
-            scanner::shutdown(); // stop our scan and put Defender back
+            scanner::shutdown(desktop::shutting_down()); // stop our scan and put Defender back
         }
     });
     Ok(())

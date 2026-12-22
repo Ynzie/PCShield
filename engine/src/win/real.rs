@@ -72,7 +72,7 @@ pub fn discover_paths() -> Paths {
         old_data: format!("{local_app_data}\\PCShield").into(),
         program_files_x86: known(&FOLDERID_ProgramFilesX86),
         hosts: format!("{system32}\\drivers\\etc\\hosts").into(),
-        install_exe: format!("{program_files}\\PCShield\\PCShield.exe").into(),
+        install_exe: format!("{program_files}\\PC Shield\\PCShield.exe").into(),
         exe: std::env::current_exe().unwrap_or_default(),
         temp: std::env::temp_dir(),
         profile: known(&FOLDERID_Profile),
@@ -171,9 +171,8 @@ pub fn run(exe: &str, args: &[&str], timeout: Duration) -> Output {
 }
 
 /// `raw_args` go in as they are: uninstall commands come with their own quoting. Waits, but never kills.
-pub fn spawn_wait(exe: &str, raw_args: &str, timeout: Duration) -> io::Result<()> {
-    let mut child = command(exe).raw_arg(raw_args).spawn()?;
-    wait(&mut child, timeout).map(|_| ())
+pub fn spawn_wait(exe: &str, raw_args: &str, timeout: Duration) -> io::Result<Option<i32>> {
+    wait(&mut command(exe).raw_arg(raw_args).spawn()?, timeout)
 }
 
 // ---------------------------------------------------------------- registry
@@ -184,15 +183,15 @@ fn hive(h: Hive) -> winreg::RegKey {
     })
 }
 
-fn value(v: winreg::RegValue) -> Option<RegVal> {
+fn value(b: &[u8], kind: winreg::enums::RegType) -> Option<RegVal> {
     use winreg::enums::RegType::*;
-    let b = &v.bytes;
     let text = || {
         let w: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        String::from_utf16_lossy(&w).trim_end_matches('\0').replace('\0', "; ")
+        String::from_utf16_lossy(&w)
     };
-    Some(match v.vtype {
-        REG_SZ | REG_EXPAND_SZ | REG_MULTI_SZ => RegVal::Str(text()),
+    Some(match kind {
+        REG_SZ | REG_EXPAND_SZ => RegVal::str(text().split('\0').next().unwrap_or("")), // Windows stops there too
+        REG_MULTI_SZ => RegVal::Str(text().trim_end_matches('\0').replace('\0', "; ")),
         REG_DWORD => RegVal::Dword(u32::from_le_bytes(b.get(..4)?.try_into().ok()?)),
         REG_QWORD => RegVal::Qword(u64::from_le_bytes(b.get(..8)?.try_into().ok()?)),
         _ => RegVal::Bytes(b.to_vec()),
@@ -200,7 +199,8 @@ fn value(v: winreg::RegValue) -> Option<RegVal> {
 }
 
 pub fn reg_get(h: Hive, path: &str, name: &str) -> Option<RegVal> {
-    value(hive(h).open_subkey(path).ok()?.get_raw_value(name).ok()?)
+    let v = hive(h).open_subkey(path).ok()?.get_raw_value(name).ok()?;
+    value(&v.bytes, v.vtype)
 }
 
 pub fn reg_set(h: Hive, path: &str, name: &str, v: &RegVal) -> io::Result<()> {
@@ -224,12 +224,45 @@ pub fn reg_delete(h: Hive, path: &str, name: &str) -> io::Result<()> {
 }
 
 pub fn reg_subkeys(h: Hive, path: &str) -> Vec<String> {
-    hive(h).open_subkey(path).map(|k| k.enum_keys().flatten().collect()).unwrap_or_default()
+    hive(h).open_subkey(path).map(|k| k.enum_keys().map_while(|k| k.ok()).collect()).unwrap_or_default()
 }
 
 pub fn reg_values(h: Hive, path: &str) -> Vec<(String, RegVal)> {
+    use windows::Win32::System::Registry::{RegEnumValueW, HKEY};
+    use winreg::enums::RegType::*;
     let Ok(k) = hive(h).open_subkey(path) else { return vec![] };
-    k.enum_values().flatten().filter_map(|(n, v)| Some((n, value(v)?))).collect()
+    let key = HKEY(k.raw_handle() as _);
+    let (mut out, mut name, mut data) = (vec![], vec![0u16; 16384], vec![0u8; 4096]);
+    let mut i = 0;
+    // Not winreg's own list: it skips values whose names aren't proper text, where malware could hide.
+    loop {
+        let (mut nlen, mut dlen, mut kind) = (name.len() as u32, data.len() as u32, 0u32);
+        let r = unsafe {
+            RegEnumValueW(key, i, Some(PWSTR(name.as_mut_ptr())), &mut nlen, None, Some(&mut kind), Some(data.as_mut_ptr()), Some(&mut dlen))
+        };
+        match r {
+            ERROR_MORE_DATA if dlen as usize > data.len() => {
+                data.resize(dlen as usize, 0);
+                continue;
+            }
+            ERROR_MORE_DATA => {} // can't happen: names are at most 16383 long
+            ERROR_SUCCESS => {
+                let kind = match kind {
+                    1 => REG_SZ,
+                    2 => REG_EXPAND_SZ,
+                    4 => REG_DWORD,
+                    7 => REG_MULTI_SZ,
+                    11 => REG_QWORD,
+                    _ => REG_BINARY,
+                };
+                if let Some(v) = value(&data[..dlen as usize], kind) {
+                    out.push((String::from_utf16_lossy(&name[..nlen as usize]), v));
+                }
+            }
+            _ => return out, // the end, or the key was deleted meanwhile
+        }
+        i += 1;
+    }
 }
 
 // ---------------------------------------------------------------- COM

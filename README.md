@@ -34,7 +34,7 @@ and scheduled scans point to where it lives). No install, no Python needed. It a
 
 ### How scans handle removals
 - During a PC Shield scan, Defender is set to *report only* for the threat levels you picked, then put back
-  exactly as it was (also on the next launch if the app ever crashes mid-scan).
+  exactly as it was. If PC Shield is killed or the PC turns off mid-scan, a small Windows task does it.
 - Every finding gets a dropdown: **Quarantine / Uninstall / Restore default / Disable** - **Skip this time** -
   **Exclude from future scans** (or **Trust** the publisher). Quarantined items can be restored.
 - Changes made by programs with a valid signature from a trusted publisher (Riot, Valve, NVIDIA, ...) aren't flagged.
@@ -77,14 +77,19 @@ time (`icon.ico` = Kara's; copy another one from `icons\` over it before buildin
 
 ## Building from source
 
-Needs Python 3.10-3.13 from python.org ("Add python.exe to PATH" ticked).
+Needs [Rust](https://rustup.rs) (its installer also offers Microsoft's C++ build tools, which it needs).
 
 1. Clone this repo (or download the ZIP).
-2. Double-click **build.bat**. It closes a running PC Shield, installs the build tools and writes
-   `dist\PCShield.exe`.
+2. Double-click **build.bat**. It closes a running PC Shield and writes `dist\PCShield.exe`.
 
-Run without building: `py -m pip install pywebview psutil pystray pillow` then `py app.py`
-(`py app.py --debug` opens the WebView dev tools).
+`PCShield.exe --debug` opens with the WebView dev tools available (F12).
+
+| Folder | |
+|---|---|
+| `engine/` | Everything PC Shield does: scans, settings, privacy, VPN... No window code. |
+| `app/` | The window, tray icon and start-up (Tauri). |
+| `web/` | What it looks like. |
+| `core/`, `app.py` | The older Python version, kept until the Rust one has been tried on real PCs. |
 
 Every push to `main` builds the exe on GitHub (see the Actions tab → latest run → Artifacts). To publish a
 release for friends: tag a version (`git tag v1.3.0` then `git push --tags`, or **Releases → Draft a new
@@ -94,8 +99,9 @@ under Settings → Updates.
 ### Tests
 
 ```
-python tests/test_backend.py                  # backend logic, Windows parts stubbed - runs anywhere
-python tests/test_windows.py                  # real-Windows security checks (admin; the GitHub build runs it)
+cargo test -p pcshield-engine --test logic     # the logic, Windows parts stubbed - runs anywhere
+cargo test -p pcshield-engine --test windows -- --test-threads=1   # real Windows checks (admin; the GitHub build runs it)
+tests\try_exe.ps1                              # opens every page of dist\PCShield.exe, scans, checks the tray (admin)
 python -m http.server 8765 --directory web    # then, in another terminal:
 python tests/test_ui.py                       # clicks through the UI with fake data (needs Playwright)
 ```
@@ -111,7 +117,8 @@ that data over on first start.
 `C:\Program Files\PC Shield\PCShield.exe` - the protected copy the tasks below run (made when you turn one on).
 
 Task Scheduler: "PC Shield" (start with Windows), "PC Shield Launcher" (no-prompt shortcut),
-"PC Shield Quick Scan" / "PC Shield Deep Scan" (scheduled scans).
+"PC Shield Quick Scan" / "PC Shield Deep Scan" (scheduled scans). "PC Shield Restore Defender" exists only while a
+scan runs.
 
 ### Removing PC Shield
 Turn off start with Windows and scheduled scans in the app, quit it from the tray, then (admin) run

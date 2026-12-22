@@ -70,9 +70,17 @@ jobs:
         with:
           name: PCShield
           path: dist/PCShield.exe
-      - name: Publish release (version tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v3
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, windows-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: PCShield
+          path: dist
+      - uses: softprops/action-gh-release@v3
         with:
           files: dist/PCShield.exe
           generate_release_notes: true
