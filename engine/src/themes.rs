@@ -50,7 +50,7 @@ pub fn info() -> Value {
 }
 
 /// The theme's .ico in the data folder: a fixed place shortcuts can point at.
-fn icon_file(t: &Theme) -> std::io::Result<PathBuf> {
+pub fn icon_file(t: &Theme) -> std::io::Result<PathBuf> {
     let dir = paths::get().icons();
     std::fs::create_dir_all(&dir)?;
     let file = dir.join(format!("{}.ico", t.id));

@@ -177,6 +177,8 @@ fn review_mode_holds_and_restores_defender() {
         let r = win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpPreference").unwrap().remove(0);
         ["Low", "Moderate", "High", "Severe"].map(|l| num(&r[&format!("{l}ThreatDefaultAction")]))
     };
+    // the task that puts Defender back if the PC restarts mid-scan
+    let task = || ps_text("(Get-ScheduledTask -TaskName 'PC Shield Restore Defender' -ErrorAction SilentlyContinue).Principal.UserId");
     ps("Set-MpPreference -LowThreatDefaultAction Quarantine");
     let before = read();
     let h = scanner::hold_actions("all").unwrap();
@@ -184,8 +186,20 @@ fn review_mode_holds_and_restores_defender() {
     if h.ok {
         assert_eq!(read(), [9; 4]);
     }
+    assert_eq!(task(), "SYSTEM");
+    // what a restart mid-scan would do: the task alone puts Defender back, then removes itself
+    ps("Start-ScheduledTask -TaskName 'PC Shield Restore Defender'");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !task().is_empty() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    assert_eq!(task(), "", "the task didn't finish");
+    assert_eq!(read(), before);
     drop(h);
     assert_eq!(read(), before);
+    drop(scanner::hold_actions("all"));
+    assert_eq!(read(), before);
+    assert_eq!(task(), "");
     assert!(settings::get("defender_hold").is_null());
     ps("Remove-MpPreference -LowThreatDefaultAction");
 }

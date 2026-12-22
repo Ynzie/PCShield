@@ -25,6 +25,13 @@ jobs:
         run: python tests/test_backend.py
 
   engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Rust logic tests (Windows is stubbed in engine/src/win/fake.rs)
+        run: cargo test --locked -p pcshield-engine --test logic
+
+  windows-tests:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
@@ -34,34 +41,31 @@ jobs:
             ~/.cargo/registry
             target
           key: engine-${{ hashFiles('Cargo.lock') }}
-      - name: Real Windows checks
-        run: cargo test -p pcshield-engine --test windows -- --nocapture --test-threads=1
+      - name: Real Windows checks (Defender, signatures, tasks, folder locks...)
+        run: cargo test --locked -p pcshield-engine --test windows -- --nocapture --test-threads=1
 
   build:
-    needs: tests
+    needs: [tests, engine]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        id: py
+      - uses: actions/cache@v4
         with:
-          python-version: "3.12"
+          path: |
+            ~/.cargo/registry
+            target
+          key: app-${{ hashFiles('Cargo.lock') }}
       - name: Build with build.bat
         shell: cmd
-        env:
-          PYTHON: ${{ steps.py.outputs.python-path }}
         run: build.bat
-      - name: Self-test the packaged exe (loads every library and bundled file, then exits)
+      - name: Try the exe - every page, a scheduled scan, the tray, a second copy
         shell: pwsh
-        run: |
-          $out = Join-Path $env:RUNNER_TEMP "selftest.json"
-          $p = Start-Process -FilePath "dist\PCShield.exe" -ArgumentList "--selftest", "`"$out`"" -Wait -PassThru
-          if (Test-Path $out) { Get-Content $out }
-          if ($p.ExitCode -ne 0) { throw "self-test failed (exit $($p.ExitCode))" }
-          "{0:N1} MB" -f ((Get-Item dist\PCShield.exe).Length / 1MB)
-      - name: Windows security tests (data-folder lock, junctions, task retargeting, known folders)
-        shell: cmd
-        run: '"${{ steps.py.outputs.python-path }}" tests\test_windows.py'
+        run: tests\try_exe.ps1 -Exe dist\PCShield.exe -Out shots
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: PCShield-screenshots
+          path: shots
       - uses: actions/upload-artifact@v6
         with:
           name: PCShield

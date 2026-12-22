@@ -1,0 +1,30 @@
+[package]
+name = "pcshield"
+description = "PC Shield"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "PCShield"
+path = "src/main.rs"
+
+[features]
+# serve web/ from inside the exe (Tauri's own build tool would normally switch this on)
+default = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = "2"
+
+[target.'cfg(windows)'.dependencies]
+pcshield-engine = { path = "../engine" }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png", "devtools"] }
+tauri-plugin-dialog = "2"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+  "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Security", "Win32_System_LibraryLoader", "Win32_System_Threading",
+  "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+]

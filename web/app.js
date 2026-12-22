@@ -1,4 +1,4 @@
-/* PC Shield front-end. Talks to Python via window.pywebview.api (or window.MOCK when opened with ?mock). */
+/* PC Shield front-end. Talks to the app via window.pywebview.api (or window.MOCK when opened with ?mock). */
 'use strict';
 
 // ------------------------------------------------------------------ plumbing
@@ -93,8 +93,9 @@ async function pollScan() {
     const s = await backend().scan_state();
     running = !!(s && s.running);
     $('#topScan').innerHTML = running
-      ? `<span class="chip on" style="cursor:pointer" onclick="go('scan','scan')"><span class="spinner"></span>Scanning${s.pct != null && s.steps ? ' ' + Math.round(s.pct * 100) + '%' : ''}${s.steps > 1 ? ' · ' + s.step + '/' + s.steps : ''} · ${fmtDur(s.elapsed)}</span>`
+      ? `<span class="chip on" id="topScanGo" style="cursor:pointer"><span class="spinner"></span>Scanning${s.pct != null && s.steps ? ' ' + Math.round(s.pct * 100) + '%' : ''}${s.steps > 1 ? ' · ' + s.step + '/' + s.steps : ''} · ${fmtDur(s.elapsed)}</span>`
       : s && s.background ? `<span class="chip on" title="A scheduled scan is running in the background"><span class="spinner"></span>Scheduled ${esc(s.background.kind)} scan · ${fmtDur(s.background.elapsed)}</span>` : '';
+    if ($('#topScanGo')) $('#topScanGo').onclick = () => go('scan', 'scan');
     if (S.lastScanRunning && !running && s) {
       if (s.report_id) {
         toast('Scan finished - review the results.');
@@ -457,7 +458,7 @@ async function scanExcl(el) {
     ${ex.map(x => `<tr><td><span class="tag ${x.category}">${CAT[x.category] || x.category}</span></td><td><b>${esc(x.name)}</b></td><td class="mono">${esc(x.location)}</td><td>${fmtDate(x.added)}</td>
     <td class="r"><button class="btn sm" data-x="${esc(x.id)}">Remove</button></td></tr>`).join('')}</tbody></table>`
   : '<div class="panel empty">No exclusions.</div>'}`;
-  el.querySelectorAll('[data-x]').forEach(b => b.onclick = async () => { await api.remove_exclusion(b.dataset.x); toast('Exclusion removed'); scanExcl(el); });
+  el.querySelectorAll('[data-x]').forEach(b => b.onclick = async () => { const r = await api.remove_exclusion(b.dataset.x); if (r && !r.error) toast('Exclusion removed'); scanExcl(el); });
 }
 
 // ================================================================== STARTUP
@@ -602,6 +603,7 @@ async function privCam(el) {
   el.innerHTML = loading();
   const [cam, mic] = await Promise.all([api.device_usage('webcam'), api.device_usage('microphone')]);
   if (!el.isConnected) return;  // user switched tabs while this was loading
+  if (!cam || cam.error || !mic || mic.error) { el.innerHTML = '<div class="panel empty">Couldn\'t read the camera and microphone log.</div>'; return; }
   const block = (cap, title, d) => `<div class="panel">
     <div class="trow" style="padding-top:0"><div class="tx"><b class="orb">${title}</b><span>Let apps use the ${cap === 'webcam' ? 'camera' : 'microphone'}</span></div>${sw(d.allowed, `data-c="${cap}"`)}</div>
     ${d.apps.length ? `<table class="sel"><thead><tr><th>App</th><th>Last used</th><th></th></tr></thead><tbody>
@@ -638,23 +640,25 @@ async function viewIdentity(el) {
     const r = await api.check_email(email);
     if (!el.isConnected) return;
     $('#go').disabled = false;
-    if (!r || r.ok === false) { $('#res').innerHTML = `<div class="panel bad">${esc(r && (r.message || r.error))}</div>`; return; }
+    if (!r || r.error || r.ok === false) { $('#res').innerHTML = `<div class="panel bad">${esc(r && (r.message || r.error))}</div>`; return; }
     $('#res').innerHTML = `<div class="panel">
       <div class="stats"><div class="stat ${r.count ? 'red' : ''}"><b>${r.count}</b><span>Breaches</span></div>
         ${r.risk_label ? `<div class="stat ${r.count ? 'red' : ''}"><b>${esc(r.risk_label)}</b><span>Risk</span></div>` : ''}
         <div class="stat"><b>${r.exposed_types.length}</b><span>Data types exposed</span></div></div>
       ${r.count ? `<div class="flag warn"><span class="ic">🔐</span><div><b>What to do</b><span>Change the password on any account that used the same password as the breached sites, and turn on two-factor login for email first.</span></div></div>
         <div class="chips" style="margin:10px 0">${r.exposed_types.map(t => `<span class="tag ${/password/i.test(t) ? 'bad' : ''}">${esc(t)}</span>`).join('')}</div>
-        ${r.breaches.map(b => `<div class="breach">${b.logo ? `<img src="${esc(b.logo)}" onerror="this.remove()">` : ''}<div style="flex:1"><div class="nm">${esc(b.name)} ${b.domain ? `<span class="muted small">${esc(b.domain)}</span>` : ''}</div>
+        ${r.breaches.map(b => `<div class="breach">${b.logo ? `<img src="${esc(b.logo)}">` : ''}<div style="flex:1"><div class="nm">${esc(b.name)} ${b.domain ? `<span class="muted small">${esc(b.domain)}</span>` : ''}</div>
           <div class="meta">${esc(b.date || 'Unknown date')} · ${b.records ? Number(b.records).toLocaleString() + ' accounts' : ''} ${b.password_risk ? '· passwords: ' + esc(b.password_risk) : ''}</div>
           <div class="chips">${(b.data || '').split(';').filter(Boolean).map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div></div></div>`).join('')}`
       : '<div class="flag good"><span class="ic">✅</span><div><b>Good news</b><span>This email wasn\'t found in any known breach.</span></div></div>'}</div>`;
+    $('#res').querySelectorAll('.breach img').forEach(i => i.onerror = () => i.remove());
   };
   $('#go').onclick = run;
   $('#em').onkeydown = e => { if (e.key === 'Enter') run(); };
   const prun = async () => {
     const r = await api.check_password($('#pw').value);
-    if (!el.isConnected || !r || r.ok === false) return;
+    if (!el.isConnected) return;
+    if (!r || r.error || r.ok === false) { $('#pres').innerHTML = `<div class="bad">${esc((r && (r.message || r.error)) || 'Check failed - try again.')}</div>`; return; }
     $('#pres').innerHTML = r.count ? `<div class="flag bad"><span class="ic">⛔</span><div><b>Seen ${r.count.toLocaleString()} times in leaks</b><span>Don't use this password anywhere.</span></div></div>`
       : '<div class="flag good"><span class="ic">✅</span><div><b>Not found in known leaks</b><span>Still use a different password for every site.</span></div></div>';
   };
@@ -712,7 +716,7 @@ async function viewShred(el) {
   };
   const pollShred = async () => {
     const s = await api.shred_state();
-    if (!el.isConnected || !s) return;
+    if (!el.isConnected || !s || s.error) return;
     $('#prog').innerHTML = s.running
       ? `<div class="prog"><i style="width:${s.total ? Math.round(s.done / s.total * 100) : 5}%"></i></div><div class="small muted" style="margin-top:6px">${s.done}/${s.total} · ${esc(s.current)}</div>`
       : s.finished ? `<div class="flag ${s.errors.length ? 'warn' : 'good'}"><span class="ic">${s.errors.length ? '⚠️' : '✅'}</span><div><b>Shredded ${s.done - s.errors.length} file(s)</b><span>${s.errors.length ? esc(s.errors.slice(0, 5).join(' · ')) : 'Done ' + esc(s.finished)}</span></div></div>` : '';
@@ -724,7 +728,7 @@ async function viewShred(el) {
   if (drives && !drives.error) $('#dv').innerHTML = drives.map(d => `<option value="${d.letter}">${d.letter}: (${esc(d.media)})</option>`).join('');
   const pollWipe = async () => {
     const w = await api.wipe_state();
-    if (!el.isConnected || !w) return;
+    if (!el.isConnected || !w || w.error) return;
     $('#wst').innerHTML = w.running ? `<span class="spinner"></span> Wiping ${w.drive}: · ${fmtDur(w.elapsed)}` : w.finished ? `<span class="good">Finished ${esc(w.finished)}</span>` : '';
     $('#wf').disabled = w.running;
     if (w.running) setTimeout(pollWipe, 2000);
@@ -733,7 +737,9 @@ async function viewShred(el) {
     const L = $('#dv').value, d = (drives || []).find(x => x.letter === L);
     if (d && d.media === 'SSD' && !await confirmBox('This is an SSD', '<p>Wiping free space on an SSD adds wear without much benefit - TRIM already erases deleted blocks. Do it anyway?</p>', 'Wipe anyway')) return;
     if (!await confirmBox('Wipe free space', `<p>Overwrite all empty space on <b>${L}:</b>? Existing files are not touched. This can take hours.</p>`, 'Start')) return;
-    await api.wipe_free(L); pollWipe();
+    const r = await api.wipe_free(L);
+    if (r && r.ok === false) toast(r.message, true);
+    pollWipe();
   };
   pollWipe();
   drawQ();
@@ -781,7 +787,7 @@ async function viewVpn(el) {
   el.querySelectorAll('[data-c]').forEach(b => b.onclick = () => busy(api.vpn_connect(T(b.dataset.c))));
   el.querySelectorAll('[data-dc]').forEach(b => b.onclick = () => busy(api.vpn_disconnect(T(b.dataset.dc))));
   el.querySelectorAll('[data-df]').forEach(b => b.onclick = async () => { await api.vpn_set_default(T(b.dataset.df)); viewVpn(el); });
-  el.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => { if (await confirmBox('Remove', `<p>Remove <b>${esc(T(b.dataset.rm))}</b>?</p>`, 'Remove', 'no')) { await api.vpn_remove(T(b.dataset.rm)); viewVpn(el); } });
+  el.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => { if (await confirmBox('Remove', `<p>Remove <b>${esc(T(b.dataset.rm))}</b>?</p>`, 'Remove', 'no')) { const r = await api.vpn_remove(T(b.dataset.rm)); if (r && r.ok === false) toast(r.message || 'VPN error', true); viewVpn(el); } });
   $('#imp').onclick = async () => { const r = await api.vpn_import(); if (r && r.ok) { toast(`Imported ${r.name}`); viewVpn(el); } else if (r && !r.cancelled && r.message) toast(r.message, true); };
   const wg = () => api.open_url('https://www.wireguard.com/install/');
   if ($('#wg')) $('#wg').onclick = wg; if ($('#wg2')) $('#wg2').onclick = wg;

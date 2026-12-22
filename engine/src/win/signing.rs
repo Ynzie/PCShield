@@ -26,12 +26,19 @@ pub fn signatures(paths: &[String]) -> HashMap<String, (String, String)> {
 fn check(path: &str) -> (String, String) {
     let Ok(file) = std::fs::File::open(path) else { return ("UnknownError".into(), String::new()) };
     let file = Owned(HANDLE(file.into_raw_handle()));
+    // Windows' own files are listed in signed catalogs, which come first (as in PowerShell): a few, like curl.exe, also
+    // carry another signature inside that says less about who made them.
+    let windows = format!("{}\\", crate::paths::get().windows).to_lowercase();
+    let ours = path.to_lowercase().starts_with(&windows);
     let path = HSTRING::from(path);
-    let (code, signer) = unsafe { embedded(&path, file.0) };
-    // Most of Windows' own files carry no signature inside: it's in a catalog.
-    let (code, signer) = match kind(code) {
-        Kind::Unsigned => unsafe { cataloged(&path, file.0) }.unwrap_or((code, signer)),
-        _ => (code, signer),
+    let (code, signer) = unsafe {
+        match ours.then(|| cataloged(&path, file.0)).flatten().filter(|c| c.0 == 0) {
+            Some(found) => found,
+            None => match embedded(&path, file.0) {
+                (code, signer) if matches!(kind(code), Kind::Unsigned) => cataloged(&path, file.0).unwrap_or((code, signer)),
+                found => found,
+            },
+        }
     };
     let status = match kind(code) {
         Kind::Good => "Valid",

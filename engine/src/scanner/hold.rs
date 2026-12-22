@@ -1,15 +1,17 @@
 //! Review mode. During our scan Defender only reports, so the user decides what happens; afterwards its settings go
-//! back exactly as they were. What to put back is saved to disk first, so a crash can't leave Defender switched off.
+//! back exactly as they were. What to put back is saved to disk first, for the next launch after a crash. In case the
+//! PC restarts and nobody opens PC Shield, a small Windows task puts Defender back at startup.
 use super::{me, same_process};
 use crate::system::DEFENDER;
 use crate::util::*;
-use crate::{settings, win};
+use crate::{paths, settings, win};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
 pub const LEVELS: [&str; 4] = ["Low", "Moderate", "High", "Severe"];
 const NO_ACTION: i64 = 9;
 const KEY: &str = "defender_hold";
+const SAFETY_TASK: &str = "PC Shield Restore Defender";
 
 /// "all" = ask before acting on anything (default), "severe" = quarantine severe ones only, "auto" = Defender decides.
 pub fn review_mode() -> String {
@@ -63,12 +65,13 @@ pub fn hold_actions(mode: &str) -> Option<Held> {
     };
     let levels: Vec<&str> = LEVELS.into_iter().filter(|l| !(mode == "severe" && *l == "Severe")).collect();
     let (pid, ctime) = me();
-    if let Err(e) = settings::save(KEY, json!({"prev": prev, "hold": levels, "pid": pid, "ctime": ctime})) {
+    let hold = json!({"prev": prev, "hold": levels, "pid": pid, "ctime": ctime});
+    if let Err(e) = settings::save(KEY, hold.clone()) {
         return Some(Held { ok: false, err: format!("Couldn't save Defender's settings first: {e}"), counted: false });
     }
     *users = 1;
     let args: String = levels.iter().map(|l| format!(" -{}ThreatDefaultAction NoAction", l)).collect();
-    let r = ps(&format!("Set-MpPreference{args}"));
+    let r = ps(&format!("{} Set-MpPreference{args}", safety_net(&hold)));
     let applied = r.code == 0
         && read_actions().is_some_and(|now| levels.iter().all(|l| num(&now[&field(l)]) == NO_ACTION));
     let err = match (applied, r.code) {
@@ -105,7 +108,26 @@ pub(super) fn release_ours() {
     *users = 0;
 }
 
-fn restore(h: &Value) {
+/// Script that makes the startup task. If it can't be made the scan still runs.
+fn safety_net(h: &Value) -> String {
+    let undo = format!(
+        "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; \
+         foreach ($i in 1..10) {{ try {{ {} Unregister-ScheduledTask -TaskName '{SAFETY_TASK}' -Confirm:$false; break }} \
+         catch {{ Start-Sleep 30 }} }}\"",
+        undo_commands(h)
+    );
+    format!(
+        "try {{ $a=New-ScheduledTaskAction -Execute {} -Argument {}; $t=New-ScheduledTaskTrigger -AtStartup; \
+         $p=New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -RunLevel Highest; \
+         $s=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries; \
+         Register-ScheduledTask -TaskName '{SAFETY_TASK}' -Action $a -Trigger $t -Principal $p -Settings $s -Force \
+         -ErrorAction Stop | Out-Null }} catch {{}};",
+        ps_quote(&paths::get().powershell()),
+        ps_quote(&undo),
+    )
+}
+
+fn undo_commands(h: &Value) -> String {
     let name = |v: i64| match v {
         1 => Some("Clean"),
         2 => Some("Quarantine"),
@@ -116,15 +138,19 @@ fn restore(h: &Value) {
         10 => Some("Block"),
         _ => None,
     };
-    let cmds: String = strings(&h["hold"])
+    strings(&h["hold"])
         .iter()
         .filter(|l| LEVELS.contains(&l.as_str()))
         .map(|l| match name(num(&h["prev"][field(l)])) {
             Some(n) => format!("Set-MpPreference -{l}ThreatDefaultAction {n}; "),
             None => format!("Remove-MpPreference -{l}ThreatDefaultAction; "),
         })
-        .collect();
-    let r = ps(&format!("$ErrorActionPreference='Stop'; {cmds}"));
+        .collect()
+}
+
+fn restore(h: &Value) {
+    let r = ps(&format!("$ErrorActionPreference='Stop'; {}Unregister-ScheduledTask -TaskName '{SAFETY_TASK}' \
+        -Confirm:$false -ErrorAction SilentlyContinue; exit 0", undo_commands(h)));
     let next = if r.code == 0 {
         Value::Null
     } else {
