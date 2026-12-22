@@ -617,10 +617,19 @@ fn a_real_threat_from_scan_to_quarantine_and_back() {
     scan("nothing: it's excluded");
     assert!(file.exists() && count() == 0);
     scanner::remove_exclusion(id).unwrap();
+    let left = &ps_json("Get-MpPreference | Select-Object ThreatIDDefaultAction_Ids,ThreatIDDefaultAction_Actions,ExclusionPath")[0];
+    println!("after taking it off the list: {left}");
     // a finding Defender hasn't dealt with: the user clicks Quarantine
     ps_text("Set-MpPreference -SevereThreatDefaultAction NoAction");
-    ps_text(&format!("Start-MpScan -ScanType CustomScan -ScanPath {}", ps_quote(&text(&dir))));
-    threat_state("no longer excluded, found");
+    for i in 0..8 {
+        // Defender takes a moment to notice changed exclusions
+        ps_text(&format!("Start-MpScan -ScanType CustomScan -ScanPath {}", ps_quote(&text(&dir))));
+        threat_state(&format!("no longer excluded, scan {i}"));
+        if count() > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(4));
+    }
     assert_eq!(count(), 1, "still allowed?");
     ps_text("Remove-MpPreference -SevereThreatDefaultAction");
     act(&scanner::get_report("t-ex").map(|mut r| { r["detections"][0]["state"] = json!("found"); scanner::save_report(&r).unwrap(); r }).unwrap(), "fix");
