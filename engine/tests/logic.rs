@@ -570,6 +570,26 @@ fn defender_errors_are_shown_in_the_report() {
 }
 
 #[test]
+fn scan_waits_for_defender_to_restart() {
+    let pc = Pc::new();
+    defender(&pc, [0; 4]);
+    pc.rule("Update-MpSignature", |_| {
+        world().wmi_down = true;
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(500));
+            world().wmi_down = false;
+        });
+        out(0, "", "")
+    });
+    let tries = std::sync::atomic::AtomicU32::new(0);
+    pc.rule("Start-MpScan", move |_| match tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+        0 => out(1, "", "Start-MpScan : Errors.\r\nAt line:1 char:205\r\n HRESULT 0x800106ba,Start-MpScan"),
+        _ => out(0, "", ""),
+    });
+    assert_eq!(scanner::run_scan("quick", None).unwrap()["engine_note"], "");
+}
+
+#[test]
 fn one_scan_at_a_time() {
     let pc = Pc::new();
     pc.rule("Start-MpScan", |_| {

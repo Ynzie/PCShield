@@ -206,9 +206,25 @@ fn steps(kind: &str, path: Option<&str>) -> Vec<Step> {
     }
 }
 
+fn defender_answers() -> bool {
+    win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpPreference").is_ok()
+}
+
+/// Defender restarts itself after some updates. A scan started in that moment fails.
+fn wait_for_defender() {
+    let end = epoch() + 120.0;
+    while !defender_answers() && epoch() < end && !with(|s| s.cancel) {
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
 /// Runs Defender. Returns what the report should say about it ("" = all fine).
 fn run_defender(kind: &str, path: Option<&str>) -> String {
+    let was_up = defender_answers(); // with another antivirus in charge it may never be
     ps_timeout("Update-MpSignature -ErrorAction SilentlyContinue", Duration::from_secs(300));
+    if was_up {
+        wait_for_defender();
+    }
     let held = hold::hold_for_scan(&review_mode());
     let steps = steps(kind, path);
     with(|s| s.steps = steps.len());
@@ -238,13 +254,21 @@ fn run_defender(kind: &str, path: Option<&str>) -> String {
                     asked = cancel;
                 }
             });
-            let r = ps_timeout(&step.cmd, Duration::from_secs(12 * 3600));
+            let mut r = ps_timeout(&step.cmd, Duration::from_secs(12 * 3600));
+            // 0x800106ba: its service went away (restarting)
+            if r.code != 0 && was_up && r.err.to_lowercase().contains("0x800106ba") && !with(|s| s.cancel) {
+                std::thread::sleep(Duration::from_secs(3));
+                wait_for_defender();
+                r = ps_timeout(&step.cmd, Duration::from_secs(12 * 3600));
+            }
             drop(over);
             r
         });
         drop(watching);
         if r.code != 0 && !with(|s| s.cancel) {
-            err = if r.err.trim().is_empty() { "Defender couldn't finish the scan.".into() } else { r.err.trim().into() };
+            log(format!("{}: {}", step.cmd, r.err.trim()));
+            let why = r.err.split("\nAt line:").next().unwrap_or("").trim(); // the rest is for programmers
+            err = if why.is_empty() { "Defender couldn't finish the scan.".into() } else { why.into() };
         }
     }
     let mut note = err;

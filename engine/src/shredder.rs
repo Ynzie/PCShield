@@ -300,6 +300,10 @@ pub fn wipe_free_space(letter: &str) -> Value {
     let l = letter.trim().trim_end_matches([':', '\\']);
     let Some(l) = l.chars().next().filter(|c| l.len() == 1 && c.is_ascii_alphabetic()) else { return fail("Pick a drive.") };
     let l = l.to_ascii_uppercase();
+    let root = format!("{l}:\\");
+    if !win::exists(&root) {
+        return fail(format!("Drive {l}: isn't there."));
+    }
     let mut w = lock(&WIPE);
     if w.as_ref().is_some_and(|w| w.running) {
         return fail("Already wiping.");
@@ -310,7 +314,8 @@ pub fn wipe_free_space(letter: &str) -> Value {
         if let Some(w) = lock(&WIPE).as_mut() {
             w.running = false;
             w.finished = Some(now_minutes());
-            if r.code != 0 {
+            // cipher says all went well even if the drive was pulled out
+            if r.code != 0 || !win::exists(&root) {
                 log(format!("wiping {l}: {} {}", r.out.trim(), r.err.trim()));
                 w.wipe_error = Some(format!("Couldn't finish wiping {l}: (details in pcshield.log)."));
             }

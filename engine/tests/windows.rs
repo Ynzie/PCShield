@@ -510,23 +510,18 @@ fn free_space_wipe_reports_success_and_failure() {
     std::fs::write(&f, format!("create vdisk file=\"{vhd}\" maximum=40\r\nattach vdisk\r\ncreate partition primary\r\nformat fs=ntfs quick\r\nassign letter=W\r\n")).unwrap();
     let made = run("diskpart", &["/s", &text(&f)], std::time::Duration::from_secs(120));
     assert_eq!(made.code, 0, "{}", made.out);
-    let wipe = |l: &str| {
-        shredder::wipe_free_space(l);
-        loop {
-            let w = serde_json::to_value(shredder::wipe_state()).unwrap();
-            if w["running"] == false {
-                return w;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-    };
-    let good = wipe("W");
+    let good = shredder::wipe_free_space("W");
+    while serde_json::to_value(shredder::wipe_state()).unwrap()["running"] == true {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let after = serde_json::to_value(shredder::wipe_state()).unwrap();
     disk("detach vdisk");
-    let bad = wipe("W"); // the drive is gone
+    let gone = shredder::wipe_free_space("W");
     let _ = std::fs::remove_dir_all(dir);
-    println!("{good}\n{bad}");
-    assert!(good["wipe_error"].is_null(), "{good}");
-    assert!(bad["wipe_error"].is_string(), "{bad}");
+    println!("{after}\n{gone}");
+    assert_eq!(good["ok"], true);
+    assert!(after["wipe_error"].is_null(), "{after}");
+    assert_eq!(gone["ok"], false);
 }
 
 #[test]

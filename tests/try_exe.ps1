@@ -87,6 +87,7 @@ if (-not $p.WaitForExit(900000)) { $p.Kill(); Check "scheduled scan finished" $f
 $new = @(Get-ChildItem $reports -Filter *.json | Sort-Object LastWriteTime)
 Check "scan left a report" ($new.Count -gt $had)
 if ($new) { $r = Get-Content $new[-1].FullName -Raw | ConvertFrom-Json; $r | Select-Object kind, duration, items_checked, engine_note, cancelled, summary | ConvertTo-Json -Depth 4 }
+Check "Defender really scanned" ($new -and $r.engine_note -eq "")
 Check "Defender's actions are back" ($before -eq (Actions))
 Check "no restore task left" (-not (Get-ScheduledTask "PC Shield Restore Defender" -ErrorAction SilentlyContinue))
 

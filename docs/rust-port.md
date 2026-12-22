@@ -79,15 +79,17 @@ Found in the final bug check. Also in the Python version unless marked (new):
 34. A settings file that couldn't be read for a moment was replaced by an empty one.
 35. A backdoor using a renamed copy of `cmd.exe` counted as trusted.
 36. A failed free-space wipe said "Finished".
-37. A WebView2 runtime registered by one of the user's own programs could be loaded with admin rights.
-38. `MpCmdRun.exe` could be planted on PCs with Defender removed. Its Microsoft signature is now checked.
-39. (new) The protected copy went to a different folder than 1.3 used, which would have left a stale copy behind.
-40. (new) A download that stalled hung the update until PC Shield was restarted.
-41. (new) No message if the window couldn't be created.
-42. (new) Startup items could hide by using odd names; registry text with leftovers after its end was read wrong.
-43. (new) The title bar turned light when a Windows setting changed.
-44. (new) Removing a VPN that wasn't running left its service behind.
-45. (new) A finished scan could delete another scan's "running" mark.
+37. A scan could start while Defender was restarting after an update: Defender didn't scan, and the report showed a
+    raw error.
+38. A WebView2 runtime registered by one of the user's own programs could be loaded with admin rights.
+39. `MpCmdRun.exe` could be planted on PCs with Defender removed. Its Microsoft signature is now checked.
+40. (new) The protected copy went to a different folder than 1.3 used, which would have left a stale copy behind.
+41. (new) A download that stalled hung the update until PC Shield was restarted.
+42. (new) No message if the window couldn't be created.
+43. (new) Startup items could hide by using odd names; registry text with leftovers after its end was read wrong.
+44. (new) The title bar turned light when a Windows setting changed.
+45. (new) Removing a VPN that wasn't running left its service behind.
+46. (new) A finished scan could delete another scan's "running" mark.
 
 Known and left alone: the shredder refuses Microsoft Store app shortcuts (`WindowsApps\python.exe`) with an error.
 
