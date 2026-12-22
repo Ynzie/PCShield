@@ -487,9 +487,10 @@ fn scan_waits_to_see_what_defender_did() {
         w.wmi.push(("MSFT_MpThreatDetection".into(), json!([{"ThreatID": "5", "ThreatStatusID": 1, "InitialDetectionTime": at,
             "Resources": [r"file:_C:\bad.exe"]}])));
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(1500));
+            std::thread::sleep(Duration::from_millis(500));
+            world().files.remove(r"C:\bad.exe");
+            std::thread::sleep(Duration::from_millis(1200)); // it writes that down a bit later
             let mut w = world();
-            w.files.remove(r"C:\bad.exe");
             w.wmi.retain(|r| r.0 != "MSFT_MpThreatDetection");
             w.wmi.push(("MSFT_MpThreatDetection".into(), json!([{"ThreatID": "5", "ThreatStatusID": 3,
                 "InitialDetectionTime": at, "Resources": [r"file:_C:\bad.exe"]}])));

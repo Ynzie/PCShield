@@ -597,7 +597,13 @@ fn a_real_threat_from_scan_to_quarantine_and_back() {
 
     let file = dir.join("a.txt");
     std::fs::write(&file, &eicar).unwrap();
-    let r = scan("quarantined");
+    let mut r = scan("quarantined");
+    if file.exists() {
+        // once, right after a definitions update, Defender gave up on it: the report must say so, not "quarantined"
+        assert_eq!(threats(&r).first().map_or(json!("found"), |t| t["state"].clone()), "found");
+        assert_eq!(count(), threats(&r).len());
+        r = scan("quarantined, second try");
+    }
     assert_eq!((threats(&r)[0]["state"].clone(), file.exists(), count()), (json!("quarantined"), false, 0));
     act(&r, "restore");
     assert!(file.exists());
@@ -624,44 +630,3 @@ fn a_real_threat_from_scan_to_quarantine_and_back() {
         ps(&format!("Add-MpPreference -ExclusionPath {}", ps_quote(p)));
     }
 }
-
-fn zz_watch(name: &str, realtime: bool, body: fn(&Path, &str)) {
-    let _pc = pc();
-    install::secure_data_dir().unwrap();
-    for p in strings(&win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpPreference").unwrap().remove(0)["ExclusionPath"]) {
-        ps(&format!("Remove-MpPreference -ExclusionPath {}", ps_quote(&p)));
-    }
-    if realtime { ps("Set-MpPreference -DisableRealtimeMonitoring $false; Start-Sleep 5"); }
-    let eicar: String = r"*H+H$!ELIF-TSET-SURIVITNA-DRADNATS-RACIE$}7)CC7)^P(45XZP\4[PA@%P!O5X".chars().rev().collect();
-    let dir = PathBuf::from(r"C:\Users\Public").join(format!("zz-{name}-{}", random_hex(3)));
-    std::fs::create_dir_all(&dir).unwrap();
-    let f = dir.join("a.txt");
-    println!("realtime {} {:?}", system::protection_status()["realtime"], std::fs::write(&f, &eicar));
-    body(&f, &eicar);
-    if realtime { ps("Set-MpPreference -DisableRealtimeMonitoring $true"); }
-}
-fn zz_follow(f: &Path, secs: u64) {
-    let t = Instant::now();
-    let mut last = String::new();
-    while t.elapsed().as_secs() < secs {
-        let ds: Vec<String> = win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpThreatDetection").unwrap().iter()
-            .map(|d| format!("st={} act={} ok={} err={} changed={} fixed={}", d["ThreatStatusID"], d["CleaningActionID"], d["ActionSuccess"], d["ThreatStatusErrorCode"], d["LastThreatStatusChangeTime"], d["RemediationTime"])).collect();
-        let a: Vec<String> = win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpThreat").unwrap().iter().map(|d| d["IsActive"].to_string()).collect();
-        let now = format!("there={} active={a:?} {ds:?}", f.symlink_metadata().is_ok());
-        if now != last { println!("[{:5.1}] {now}", t.elapsed().as_secs_f32()); last = now; }
-        std::thread::sleep(Duration::from_millis(400));
-    }
-}
-fn zz_scan(f: &Path) { let r = ps(&format!("Start-MpScan -ScanType CustomScan -ScanPath {}", ps_quote(&text(f)))); println!("scan {} {}", r.code, r.err.lines().next().unwrap_or("")); }
-
-fn zz_run(n: &str) {
-    zz_watch(n, false, |f, _| {
-        for i in 0..2 {
-            let r = scanner::run_scan("custom", Some(&text(f.parent().unwrap()))).unwrap();
-            println!("round {i}: {} s, note [{}] {}", r["duration"], r["engine_note"], json!(r["detections"].as_array().unwrap().iter().filter(|d| d["category"] == "threat").collect::<Vec<_>>()));
-            zz_follow(f, 30);
-        }
-    });
-}
-#[test]
-fn zzd_scan() { zz_run("d"); }

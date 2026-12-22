@@ -280,15 +280,19 @@ fn run_defender(kind: &str, path: Option<&str>) -> String {
 /// Defender acts on what it found about 25 seconds later. Wait for that, so the report shows how it ended.
 fn settle(start: i64) {
     let ignore = ignored();
+    let begun = epoch();
     let pending = || {
+        // gone but not in quarantine yet: Defender needs a few more seconds to write that down
+        let writing = epoch() < begun + 40.0_f64.min(win::DEFENDER_ACTS_WITHIN.as_secs_f64());
         defender_detections(Some(start)).is_ok_and(|d| {
             d.iter().any(|t| {
                 let when = s(t, "when").parse::<chrono::DateTime<chrono::Utc>>().map_or(0, |w| w.timestamp());
-                t["resolved"] == json!(false) && when >= start - 60 && !ignore.contains(s(t, "id"))
+                let unfinished = t["resolved"] == json!(false) || (writing && t["gone"] == json!(true));
+                unfinished && when >= start - 60 && !ignore.contains(s(t, "id"))
             })
         })
     };
-    let end = epoch() + win::DEFENDER_ACTS_WITHIN.as_secs_f64();
+    let end = begun + win::DEFENDER_ACTS_WITHIN.as_secs_f64();
     while epoch() < end && !with(|s| s.cancel) && pending() {
         std::thread::sleep(Duration::from_secs(1));
     }
