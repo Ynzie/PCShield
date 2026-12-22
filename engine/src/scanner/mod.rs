@@ -246,7 +246,7 @@ fn run_defender(kind: &str, path: Option<&str>) -> String {
             // A cancel clicked while Defender was still starting finds no scan to stop: keep asking.
             sc.spawn(move || {
                 let mut asked = false;
-                while let Err(mpsc::RecvTimeoutError::Timeout) = step_over.recv_timeout(Duration::from_secs(5)) {
+                while let Err(mpsc::RecvTimeoutError::Timeout) = step_over.recv_timeout(Duration::from_secs(2)) {
                     let cancel = with(|s| s.cancel);
                     if cancel && asked {
                         run(&mpcmdrun(), &["-Scan", "-Cancel"], Duration::from_secs(60));

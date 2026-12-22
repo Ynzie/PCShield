@@ -515,7 +515,19 @@ fn free_space_wipe_reports_success_and_failure() {
         std::thread::sleep(Duration::from_millis(200));
     }
     let after = serde_json::to_value(shredder::wipe_state()).unwrap();
-    disk("detach vdisk");
+    // the drive is pulled out: diskpart can need a second try while Windows still has it open
+    for _ in 0..10 {
+        let r = disk("detach vdisk");
+        if !win::exists("W:\\") {
+            break;
+        }
+        println!("{} {}", r.code, r.out);
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    if win::exists("W:\\") {
+        run("mountvol", &["W:", "/P"], Duration::from_secs(60));
+    }
+    assert!(!win::exists("W:\\"), "the test disk didn't go away");
     let gone = shredder::wipe_free_space("W");
     let _ = std::fs::remove_dir_all(dir);
     println!("{after}\n{gone}");
