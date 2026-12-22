@@ -1,9 +1,9 @@
 //! What the user picked for each finding. Nothing changes until they pick something:
 //!   fix (quarantine / uninstall / restore default / disable), skip, exclude, unexclude, trust, restore
-use super::checks::{registry_fix, threat_files};
+use super::checks::{defender_detections, registry_fix, threat_files};
 use super::reports::{get_report, save_report, summarize};
 use super::mpcmdrun;
-use crate::system::{self, rows, DEFENDER};
+use crate::system;
 use crate::util::*;
 use crate::win::{self, Hive, RegVal};
 use crate::{paths, settings, trust};
@@ -27,7 +27,10 @@ fn quarantine(det: &Value) -> Result<Value> {
     threat_action(id, "Quarantine");
     let all = threat_files(det, false);
     let files: Vec<&String> = all.iter().filter(|f| !win::gone(f)).collect();
-    if files.is_empty() && !all.is_empty() {
+    let open = || {
+        defender_detections(None).is_ok_and(|d| d.iter().any(|t| t["id"] == det["id"] && t["resolved"] == json!(false)))
+    };
+    if files.is_empty() && !open() {
         return Ok(done("It's already gone."));
     }
     for f in &files {
@@ -36,15 +39,10 @@ fn quarantine(det: &Value) -> Result<Value> {
     if files.is_empty() {
         ps_timeout("Start-MpScan -ScanType QuickScan", Duration::from_secs(3600)); // in memory or the registry
     }
-    let active = || {
-        rows(DEFENDER, "SELECT * FROM MSFT_MpThreat")
-            .iter()
-            .any(|t| t.get("ThreatID").map(num) == Some(id) && t.get("IsActive") == Some(&json!(true)))
-    };
     let end = epoch() + win::DEFENDER_ACTS_WITHIN.as_secs_f64();
     loop {
         let still: Vec<&str> = files.iter().map(|f| f.as_str()).filter(|f| !win::gone(f)).collect();
-        if still.is_empty() && !(files.is_empty() && active()) {
+        if still.is_empty() && !open() {
             return Ok(done("Quarantined - you can restore it from this report if it was a mistake."));
         }
         if epoch() > end {

@@ -1,4 +1,5 @@
 //! What a scan looks for besides Defender's own work.
+use super::same_process;
 use crate::system::{self, rows, DEFENDER};
 use crate::tables::WATCHED_EXES;
 use crate::util::*;
@@ -259,7 +260,7 @@ pub fn clean_resource(part: &str) -> &str {
 pub fn threat_files(det: &Value, must_exist: bool) -> Vec<String> {
     s(det, "location")
         .split(';')
-        .map(|p| clean_resource(p).split("->").next().unwrap_or("").trim().to_string())
+        .map(|p| file_part(p).to_string())
         .filter(|p| p.len() > 2 && p.as_bytes()[1] == b':' && (!must_exist || win::exists(p)))
         .collect()
 }
@@ -285,13 +286,26 @@ fn severity(n: i64) -> &'static str {
     }
 }
 
-/// Its files were on a drive that's still here, and are gone.
-fn files_gone(resources: &[String]) -> bool {
-    let file = |r: &String| {
-        let p = clean_resource(r).split("->").next().unwrap_or("").trim().to_string();
-        (r.starts_with("file:") || r.starts_with("containerfile:")) && win::gone(&p)
-    };
-    !resources.is_empty() && resources.iter().all(file)
+/// The file in one of Defender's resources: "C:\a.zip->b.exe" is a.zip, "C:\x.exe|https://...|pid:1" is x.exe.
+fn file_part(resource: &str) -> &str {
+    clean_resource(resource).split("->").next().unwrap_or("").split('|').next().unwrap_or("").trim()
+}
+
+/// "pid:30460,ProcessStart:134245785656855290": a program that was running when Defender saw it.
+fn is_process(resource: &str) -> bool {
+    clean_resource(resource).starts_with("pid:")
+}
+
+/// A file that was on a drive that's still here and is gone, or a program that has closed. Anything else can't be told.
+fn is_gone(resource: &str) -> bool {
+    if let Some(p) = clean_resource(resource).strip_prefix("pid:") {
+        let (pid, start) = p.split_once(",ProcessStart:").unwrap_or((p, ""));
+        let (Ok(pid), Ok(start)) = (pid.trim().parse::<u32>(), start.trim().parse::<u64>()) else { return false };
+        let started = start as f64 / 1e7 - 11_644_473_600.0; // counted from 1601
+        return !same_process(&json!({"pid": pid, "ctime": started}));
+    }
+    let kind = resource.split(":_").next().unwrap_or("");
+    matches!(kind, "file" | "containerfile" | "webfile") && win::gone(file_part(resource))
 }
 
 /// Every threat Defender knows about, newest first, one entry each. Defender keeps calling a threat "active" after its
@@ -320,7 +334,7 @@ fn threats() -> Result<Vec<(i64, Value)>> {
         let is_open = |(_, status, files): &(i64, i64, Vec<String>)| {
             // 106 isn't documented: seen right after a definitions update, with the file still there
             let left = UNRESOLVED.contains(status) || (active(id) && !ALLOWED.contains(status) && !DEALT_WITH.contains(status));
-            left && !files_gone(files)
+            left && (files.is_empty() || !files.iter().all(|f| is_gone(f)))
         };
         // the same threat can sit in several places: it's open while any of them is
         let still: Vec<_> = rows.iter().filter(|r| is_open(r)).collect();
@@ -328,8 +342,9 @@ fn threats() -> Result<Vec<(i64, Value)>> {
         let shown = if still.is_empty() { rows.iter().take(1).collect() } else { still };
         let (when, status) = shown.first().map_or((0, 1), |r| (r.0, r.1));
         let mut files: Vec<&str> = vec![];
-        for f in shown.iter().flat_map(|r| &r.2).map(|f| clean_resource(f)) {
-            if !files.contains(&f) {
+        for f in shown.iter().flat_map(|r| &r.2).filter(|f| !open || !is_gone(f)) {
+            let f = if is_process(f) { "a program that's still running" } else { clean_resource(f) };
+            if !files.contains(&f) && (open || !f.starts_with("a program")) {
                 files.push(f);
             }
         }

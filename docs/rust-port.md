@@ -100,6 +100,7 @@ Found in the final bug check. Also in the Python version unless marked (new):
 49. The Quarantine button rescanned in report-only mode and checked straight away, so it reported a failure.
 50. The dashboard counted everything Defender calls "active", which stays on after a file is deleted or allowed, and
     pointed to a report that didn't list it. It also only updated when the tab was reopened.
+51. (new) A threat that had been running counted as active for good, because its process number was never checked.
 
 Known and left alone: the shredder refuses Microsoft Store app shortcuts (`WindowsApps\python.exe`) with an error.
 

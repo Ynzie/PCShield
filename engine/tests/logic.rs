@@ -322,7 +322,7 @@ fn defender_findings_newest_per_threat() {
         {"ThreatID": "2147", "ThreatStatusID": 1, "InitialDetectionTime": "20330518033320.000000+000",
          "Resources": [r"file:_C:\Users\k\x.exe", r"containerfile:_C:\a.zip->(Zip)b.exe"]}]));
     pc.wmi("MSFT_MpThreat", json!([{"ThreatID": "2147", "ThreatName": "Trojan:Win32/Wacatac.B!ml", "SeverityID": 5}]));
-    world().files.insert(r"C:\Users\k\x.exe".into());
+    world().files.extend([r"C:\Users\k\x.exe".to_string(), r"C:\a.zip".to_string()]);
     let d = scanner::defender_detections(Some(1_999_999_000)).unwrap();
     assert_eq!(ids(&d), ["threat|2147"], "old resolved ones drop out, repeats collapse");
     assert_eq!(d[0]["name"], "Trojan:Win32/Wacatac.B!ml");
@@ -644,6 +644,26 @@ fn only_threats_that_need_the_user_count_as_active() {
     let all = scanner::defender_detections(None).unwrap();
     let state = |id: &str| scanner::threat_state(all.iter().find(|t| t["id"] == json!(id)).unwrap());
     assert_eq!(["threat|1", "threat|2", "threat|3", "threat|5"].map(state), ["found", "fixed", "ignored", "quarantined"]);
+}
+
+/// From a real PC: an installer in Downloads that was run months ago, in Defender's words.
+#[test]
+fn programs_that_closed_long_ago_are_not_active_threats() {
+    let pc = Pc::new();
+    let start = 134_245_785_656_855_290_u64;
+    pc.wmi("MSFT_MpThreat", json!([{"ThreatID": "9", "IsActive": true, "ThreatName": "PUADlManager:Win32/OfferCore"}]));
+    pc.wmi("MSFT_MpThreatDetection", json!([{"ThreatID": "9", "ThreatStatusID": 1, "Resources": [
+        r"file:_C:\dl\Setup(1).exe", r"webfile:_C:\dl\Setup.exe|https://example.com/x|pid:1,ProcessStart:2",
+        format!("process:_pid:30460,ProcessStart:{start}"), "pid:4432,ProcessStart:134245785671837445"]}]));
+    let open = || scanner::open_threats().unwrap();
+    assert_eq!(open().len(), 0, "files gone, programs closed");
+    world().pids.insert(30460, 5000.0); // Windows gave the number to something else
+    assert_eq!(open().len(), 0);
+    world().files.insert(r"C:\dl\Setup(1).exe".into());
+    assert_eq!(open()[0]["location"], r"C:\dl\Setup(1).exe", "only what's left");
+    world().files.clear();
+    world().pids.insert(30460, start as f64 / 1e7 - 11_644_473_600.0);
+    assert_eq!(open()[0]["location"], "a program that's still running");
 }
 
 #[test]
