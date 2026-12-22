@@ -21,6 +21,7 @@ use std::time::Duration;
 const ADMINS: &str = "*S-1-5-32-544";
 const SYSTEM: &str = "*S-1-5-18";
 const USERS: &str = "*S-1-5-32-545";
+const SIGNED_IN: &str = "*S-1-5-4";
 
 pub const TASKS: [&str; 4] = ["PC Shield", "PC Shield Launcher", "PC Shield Quick Scan", "PC Shield Deep Scan"];
 
@@ -270,6 +271,26 @@ fn restrict(path: &Path, users_read: bool) -> bool {
 /// One file only admins and SYSTEM can read (VPN keys).
 pub fn restrict_file(path: &Path) -> bool {
     icacls(&[&text(path), "/inheritance:r", "/grant:r", &format!("{SYSTEM}:F"), "/grant:r", &format!("{ADMINS}:F")])
+}
+
+/// An empty folder for the web view's temporary files. The web view runs with the signed-in user's normal rights even
+/// when the app is admin, so this is the one folder in here that user can write to. PC Shield itself never reads it,
+/// and it's a new one each time, so nothing can be waiting in it.
+pub fn webview_dir() -> io::Result<PathBuf> {
+    let data = paths::get().data;
+    for e in std::fs::read_dir(&data)?.flatten() {
+        if e.file_name().to_string_lossy().starts_with("webview") {
+            let _ = std::fs::remove_dir_all(e.path()); // still in use? next start gets it
+        }
+    }
+    let dir = data.join(format!("webview-{}", random_hex(4)));
+    std::fs::create_dir(&dir)?;
+    let (sys, adm, me) = (format!("{SYSTEM}:(OI)(CI)F"), format!("{ADMINS}:(OI)(CI)F"), format!("{SIGNED_IN}:(OI)(CI)F"));
+    if icacls(&[&text(&dir), "/inheritance:r", "/grant:r", &sys, "/grant:r", &adm, "/grant:r", &me]) {
+        Ok(dir)
+    } else {
+        Err(io::Error::other("couldn't set up the window's temporary folder"))
+    }
 }
 
 fn locked(path: &Path) -> bool {

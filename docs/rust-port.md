@@ -90,6 +90,9 @@ Found in the final bug check. Also in the Python version unless marked (new):
 44. (new) The title bar turned light when a Windows setting changed.
 45. (new) Removing a VPN that wasn't running left its service behind.
 46. (new) A finished scan could delete another scan's "running" mark.
+47. (new) "Microsoft Edge can't read and write to its data directory": the web view runs with the user's normal rights
+    even when PC Shield is admin, but its folder was admin-only. GitHub's machine has no such split, so it only
+    showed on a real PC. It now gets its own new folder at each start.
 
 Known and left alone: the shredder refuses Microsoft Store app shortcuts (`WindowsApps\python.exe`) with an error.
 

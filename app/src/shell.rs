@@ -2,7 +2,7 @@
 use crate::desktop::{self, OnlyCopy, CLASS, TITLE};
 use crate::start::Mode;
 use pcshield_engine::util::log;
-use pcshield_engine::{api, paths, scanner, settings, themes, updater, vpn};
+use pcshield_engine::{api, install, scanner, settings, themes, updater, vpn};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -209,7 +209,7 @@ fn add_window(shell: &Shared, mode: &Mode) -> tauri::Result<()> {
         .visible(false) // shown below, once it has its colors
         .theme(Some(tauri::Theme::Dark)) // or the title bar turns light when a Windows setting changes
         .background_color(Color((c >> 16) as u8, (c >> 8) as u8, c as u8, 255))
-        .data_directory(paths::get().data.join("webview")) // admin-only, like everything we trust
+        .data_directory(install::webview_dir()?)
         .incognito(true)
         .devtools(mode.debug)
         .browser_accelerator_keys(mode.debug)

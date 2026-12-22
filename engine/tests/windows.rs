@@ -540,3 +540,45 @@ fn free_space_wipe_reports_success_and_failure() {
 fn protected_copy_is_where_older_versions_put_it() {
     assert!(text(&paths::get().install_exe).ends_with(r"Program Files\PC Shield\PCShield.exe"));
 }
+
+/// The web view runs without admin rights, but GitHub's machine has no such split. So try it as a separate ordinary user.
+#[test]
+fn ordinary_user_can_run_the_web_view_in_its_folder_only() {
+    let _pc = pc();
+    install::secure_data_dir().unwrap();
+    let data = paths::get().data;
+    std::fs::create_dir_all(data.join("webview")).unwrap(); // left by 2.0.0's first build
+    let dir = install::webview_dir().unwrap();
+    assert!(!data.join("webview").exists());
+    let edge = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+    let out = PathBuf::from(r"C:\Users\Public\pcshield-webview-test.txt");
+    let _ = std::fs::remove_file(&out);
+    let user = format!("pcs{}", random_hex(3));
+    let inner = format!(
+        "$r=@(); foreach ($d in {dir},{data},{vpn}) {{ try {{ [IO.File]::WriteAllText((Join-Path $d 'try.txt'),'x'); $r+='yes' }} catch {{ $r+='no' }} }}; \
+         $p=Start-Process {edge} -ArgumentList '--headless=new','--disable-gpu','--no-first-run','--user-data-dir={raw}','--dump-dom','about:blank' -PassThru; \
+         if (-not $p.WaitForExit(40000)) {{ $p.Kill() }}; $r+=[string](Test-Path (Join-Path {dir} 'Local State')); \
+         [IO.File]::WriteAllText({out}, ($r -join ' '))",
+        dir = ps_quote(&text(&dir)), data = ps_quote(&text(&data)), vpn = ps_quote(&text(&paths::get().vpn())),
+        edge = ps_quote(edge), raw = text(&dir), out = ps_quote(&text(&out)),
+    );
+    let file = out.with_extension("ps1");
+    std::fs::write(&file, inner).unwrap();
+    let r = ps(&format!(
+        "$ErrorActionPreference='Stop'; $pw=ConvertTo-SecureString ('Aa1!'+[guid]::NewGuid()) -AsPlainText -Force; \
+         New-LocalUser {user} -Password $pw | Out-Null; Add-LocalGroupMember -SID 'S-1-5-32-545' -Member {user}; \
+         try {{ $c=New-Object Management.Automation.PSCredential {user},$pw; \
+         Start-Process {shell} -Credential $c -LoadUserProfile -WorkingDirectory 'C:\\' -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',{file} }} \
+         finally {{ Remove-LocalUser {user} }}",
+        shell = ps_quote(&paths::get().powershell()),
+        file = ps_quote(&text(&file)),
+    ));
+    let said = std::fs::read_to_string(&out).unwrap_or_default();
+    println!("{said} {}", r.err);
+    let _ = (std::fs::remove_file(&out), std::fs::remove_file(&file));
+    let next = install::webview_dir().unwrap();
+    assert!(next != dir && !dir.exists(), "old folder left behind");
+    let _ = std::fs::remove_dir_all(next);
+    // can write: its own folder yes, PC Shield's data no, VPN keys no; and the browser started
+    assert_eq!(said, "yes no no True");
+}

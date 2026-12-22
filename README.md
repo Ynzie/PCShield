@@ -60,7 +60,7 @@ PC Shield runs as admin, so it never lets a normal program steer what it does wi
 - The no-prompt shortcut, start-with-Windows and scheduled scans run a copy in
   `C:\Program Files\PC Shield\` (only admins can replace it), never the exe in Downloads.
 - Reports, settings and VPN configs live in `C:\ProgramData\PCShield\`, which only admins can change
-  (VPN keys: admins and SYSTEM only). A copy of that folder made by anything else is set aside, not trusted.
+  (VPN keys: admins and SYSTEM only; the window's temporary files are the exception, and PC Shield never reads those). A copy of that folder made by anything else is set aside, not trusted.
 - Windows tools (PowerShell, icacls, cmd...) are started by full path from the real Windows folder, and
   folder locations come from Windows itself, not from environment variables a program could change.
 - Programs installed only for your account are uninstalled with your normal rights, like Windows does.
