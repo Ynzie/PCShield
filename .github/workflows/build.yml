@@ -1,7 +1,8 @@
 name: Build
 
 # Every push / PR: run the tests and build PCShield.exe (downloadable from the run's "Artifacts").
-# Pushing a version tag (git tag v1.2.0 && git push --tags) also publishes a Release with the exe attached.
+# Pushing a version tag (git tag v2.0.0 && git push --tags) also publishes a Release with the exe attached, if
+# everything passes. Its text comes from docs/releases/<tag>.md when there is one.
 on:
   push:
     branches: [main]
@@ -13,16 +14,19 @@ permissions:
   contents: write   # needed to create the Release on tag pushes
 
 jobs:
-  tests:
+  ui:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: pip install psutil
-      - name: Backend tests (Windows parts are stubbed in tests/fakewin.py)
-        run: python tests/test_backend.py
+      - run: pip install playwright && playwright install --with-deps chromium
+      - name: Click through the UI with fake data
+        run: |
+          python -m http.server 8765 --directory web &
+          sleep 2
+          python tests/test_ui.py
 
   engine:
     runs-on: ubuntu-latest
@@ -45,7 +49,7 @@ jobs:
         run: cargo test --locked -p pcshield-engine --test windows -- --nocapture --test-threads=1
 
   build:
-    needs: [tests, engine]
+    needs: [ui, engine]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
@@ -76,6 +80,11 @@ jobs:
     needs: [build, windows-tests]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+      - run: |
+          cp "docs/releases/$GITHUB_REF_NAME.md" notes.md || touch notes.md
+          # the version inside the exe is what installed copies compare with
+          grep -q "^version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - uses: actions/download-artifact@v6
         with:
           name: PCShield
@@ -83,4 +92,4 @@ jobs:
       - uses: softprops/action-gh-release@v3
         with:
           files: dist/PCShield.exe
-          generate_release_notes: true
+          body_path: notes.md

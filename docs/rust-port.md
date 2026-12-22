@@ -30,7 +30,7 @@ JSON format; task names; the protected copy in Program Files; every admin-rights
 **Rule for PowerShell:** things PC Shield *reads* use Windows directly (WMI, Task Scheduler, WinVerifyTrust, RAS,
 registry). Things it *changes* in Defender or Task Scheduler keep the PowerShell commands that already work.
 
-The Python version stays in the repo until the Rust one has been tried on a real PC, then it gets deleted.
+The Python version was deleted once the Rust one had been tried on a real PC. It's in the git history (1.3.0).
 
 ## Bugs in the Python version to fix, not copy
 

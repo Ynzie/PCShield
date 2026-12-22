@@ -11,8 +11,8 @@ Windows 10/11 only. Built for a few friends' PCs - expect rough edges on hardwar
 
 ## Download
 
-Grab `PCShield.exe` from the [latest release](https://github.com/Ynzie/PCShield/releases/latest) and put it in a folder it can stay in (shortcuts, startup
-and scheduled scans point to where it lives). No install, no Python needed. It asks for admin when it opens.
+Grab `PCShield.exe` from the [latest release](https://github.com/Ynzie/PCShield/releases/latest) and open it. No install needed. It
+asks for admin when it opens.
 
 - Windows SmartScreen may warn because the exe isn't code-signed: **More info → Run anyway**.
 - Blank window? Install the free Microsoft Edge **WebView2 Runtime** (already on Windows 11).
@@ -89,10 +89,9 @@ Needs [Rust](https://rustup.rs) (its installer also offers Microsoft's C++ build
 | `engine/` | Everything PC Shield does: scans, settings, privacy, VPN... No window code. |
 | `app/` | The window, tray icon and start-up (Tauri). |
 | `web/` | What it looks like. |
-| `core/`, `app.py` | The older Python version, kept until the Rust one has been tried on real PCs. |
 
 Every push to `main` builds the exe on GitHub (see the Actions tab → latest run → Artifacts). To publish a
-release for friends: tag a version (`git tag v1.3.0` then `git push --tags`, or **Releases → Draft a new
+release for friends: set the version in `Cargo.toml`, write what's new in `docs/releases/v2.1.0.md`, then tag it (`git tag v2.1.0` and `git push --tags`, or **Releases → Draft a new
 release → new tag** on GitHub) - the exe is attached to the release automatically, and installed copies offer it
 under Settings → Updates.
 
