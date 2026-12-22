@@ -46,6 +46,8 @@ The Python version stays in the repo until the Rust one has been tried on a real
 9. The password check showed nothing at all when it failed.
 10. Two quick clicks could start the shredder twice.
 11. Resetting the hosts file twice overwrote the only backup of the original.
+12. Text passed to PowerShell only escaped straight quotes. PowerShell also ends a string at curly ones, so a file
+    name with a curly quote in it could run commands as admin.
 
 ## Plan
 
