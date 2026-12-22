@@ -93,6 +93,13 @@ Found in the final bug check. Also in the Python version unless marked (new):
 47. (new) "Microsoft Edge can't read and write to its data directory": the web view runs with the user's normal rights
     even when PC Shield is admin, but its folder was admin-only. GitHub's machine has no such split, so it only
     showed on a real PC. It now gets its own new folder at each start.
+48. "Ask me before removing anything" never worked. Tested with a harmless test virus on Windows: Defender acts about 25
+    seconds after a detection using the settings of that moment, so it quarantined everything once the scan had put its
+    settings back, and it ignores "no action" for a single threat. The report-only switch is gone (and bugs 1-3 with
+    it); the report now waits for Defender and shows the outcome.
+49. The Quarantine button rescanned in report-only mode and checked straight away, so it reported a failure.
+50. The dashboard counted everything Defender calls "active", which stays on after a file is deleted or allowed, and
+    pointed to a report that didn't list it. It also only updated when the tab was reopened.
 
 Known and left alone: the shredder refuses Microsoft Store app shortcuts (`WindowsApps\python.exe`) with an error.
 

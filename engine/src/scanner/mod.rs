@@ -7,9 +7,9 @@ mod reports;
 mod schedule;
 
 pub use actions::{apply_actions, exclusions, ignored, remove_exclusion};
-pub use checks::{check_pums, check_pups, check_startup, clean_resource, defender_detections, threat_files};
-pub use hold::{hold_actions, recover, review_mode};
-pub use reports::{delete_report, get_report, last_report, list_reports, save_report, summarize, MAX_REPORTS};
+pub use checks::{check_pums, check_pups, check_startup, clean_resource, defender_detections, open_threats, threat_files, threat_state};
+pub use hold::recover;
+pub use reports::{current_report, delete_report, get_report, last_report, list_reports, save_report, summarize, MAX_REPORTS};
 pub use schedule::{get_schedules, set_schedule};
 
 use crate::util::*;
@@ -225,7 +225,6 @@ fn run_defender(kind: &str, path: Option<&str>) -> String {
     if was_up {
         wait_for_defender();
     }
-    let held = hold::hold_for_scan(&review_mode());
     let steps = steps(kind, path);
     with(|s| s.steps = steps.len());
     let mut err = String::new();
@@ -275,11 +274,24 @@ fn run_defender(kind: &str, path: Option<&str>) -> String {
     if with(|s| s.cancel) {
         note = format!("Scan was cancelled - results cover only what was checked. {note}").trim().into();
     }
-    if let Some(h) = held.as_ref().filter(|h| !h.ok) {
-        note = format!("{note} Couldn't switch Defender to review mode (Tamper Protection or no admin), so it may have \
-            quarantined threats itself - you can restore them below. {}", h.err).trim().into();
+    note
+}
+
+/// Defender acts on what it found about 25 seconds later. Wait for that, so the report shows how it ended.
+fn settle(start: i64) {
+    let ignore = ignored();
+    let pending = || {
+        defender_detections(Some(start)).is_ok_and(|d| {
+            d.iter().any(|t| {
+                let when = s(t, "when").parse::<chrono::DateTime<chrono::Utc>>().map_or(0, |w| w.timestamp());
+                t["resolved"] == json!(false) && when >= start - 60 && !ignore.contains(s(t, "id"))
+            })
+        })
+    };
+    let end = epoch() + win::DEFENDER_ACTS_WITHIN.as_secs_f64();
+    while epoch() < end && !with(|s| s.cancel) && pending() {
+        std::thread::sleep(Duration::from_secs(1));
     }
-    note // Defender goes back to normal here, when `held` is dropped
 }
 
 pub fn run_scan(kind: &str, path: Option<&str>) -> Result<Value> {
@@ -307,6 +319,8 @@ pub fn run_scan(kind: &str, path: Option<&str>) -> Result<Value> {
     let pums = check_pums();
     stage("Checking startup items", 92);
     let starts = check_startup();
+    stage("Waiting for Defender to deal with what it found", 95);
+    settle(start as i64);
     stage("Collecting results", 97);
     let threats = defender_detections(Some(start as i64)).unwrap_or_else(|e| {
         log(format!("reading Defender's results: {e}"));
@@ -323,8 +337,8 @@ pub fn run_scan(kind: &str, path: Option<&str>) -> Result<Value> {
         .map(|mut d| {
             d["state"] = json!(if ignore.contains(s(&d, "id")) {
                 "ignored"
-            } else if s(&d, "category") == "threat" && d["resolved"] == json!(true) {
-                "quarantined"
+            } else if s(&d, "category") == "threat" {
+                threat_state(&d)
             } else {
                 "found"
             });
@@ -338,7 +352,7 @@ pub fn run_scan(kind: &str, path: Option<&str>) -> Result<Value> {
         "started": chrono::DateTime::from_timestamp(start as i64, 0).map(|t|
             t.with_timezone(&chrono::Local).format("%Y-%m-%dT%H:%M:%S").to_string()),
         "finished": now_iso(), "duration": (epoch() - start) as u64, "items_checked": items,
-        "engine": "Microsoft Defender", "engine_note": note, "review_mode": review_mode(),
+        "engine": "Microsoft Defender", "engine_note": note,
         "data_scanned": with(|s| s.scanned_all), "cancelled": cancelled, "detections": detections,
     });
     report["summary"] = summarize(&report);
@@ -403,8 +417,7 @@ pub fn cancel_scan() -> Value {
     ok()
 }
 
-/// Call before the app exits: a scan in progress stops, and Defender goes back to acting on its own.
-/// `hurry`: Windows is shutting down and gives us a few seconds, so only put Defender back.
+/// Call before the app exits: a scan in progress stops. `hurry`: Windows is shutting down and gives us a few seconds.
 pub fn shutdown(hurry: bool) {
     if with(|s| s.running) {
         with(|s| s.cancel = true);
@@ -413,7 +426,6 @@ pub fn shutdown(hurry: bool) {
         }
         unlock_scan();
     }
-    hold::release_ours();
 }
 
 /// Scheduled scan (no window). Skipped if one is already running in the app.

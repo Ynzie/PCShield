@@ -1,7 +1,6 @@
 //! What the user picked for each finding. Nothing changes until they pick something:
 //!   fix (quarantine / uninstall / restore default / disable), skip, exclude, unexclude, trust, restore
 use super::checks::{registry_fix, threat_files};
-use super::hold::hold_actions;
 use super::reports::{get_report, save_report, summarize};
 use super::mpcmdrun;
 use crate::system::{self, rows, DEFENDER};
@@ -21,35 +20,44 @@ fn threat_action(id: i64, action: &str) {
     ps(&format!("Add-MpPreference -ThreatIDDefaultAction_Ids {id} -ThreatIDDefaultAction_Actions {action}"));
 }
 
-/// Quarantine only this threat: give its ID a Quarantine action, hold every other one at "report only", and rescan
-/// just its files (or memory and startup if it isn't a file).
+/// Tell Defender to quarantine this threat and have it look at its files again. It acts about 25 seconds later, so wait
+/// and see: "done" is only said once the threat is gone.
 fn quarantine(det: &Value) -> Result<Value> {
     let id = threat_id(det)?;
     threat_action(id, "Quarantine");
-    let files = threat_files(det, true);
-    {
-        let _held = hold_actions("all");
-        for f in &files {
-            ps_timeout(&format!("Start-MpScan -ScanType CustomScan -ScanPath {}", ps_quote(f)), Duration::from_secs(1800));
-        }
-        if files.is_empty() {
-            ps_timeout("Start-MpScan -ScanType QuickScan", Duration::from_secs(3600));
-        }
+    let all = threat_files(det, false);
+    let files: Vec<&String> = all.iter().filter(|f| !win::gone(f)).collect();
+    if files.is_empty() && !all.is_empty() {
+        return Ok(done("It's already gone."));
     }
-    let still: Vec<&str> = files.iter().map(String::as_str).filter(|f| win::exists(f)).collect();
-    if !still.is_empty() {
-        return Ok(fail(format!("Defender couldn't quarantine it yet (it may be in use - restart and run a quick scan): {}",
-            still.join(", "))));
+    for f in &files {
+        ps_timeout(&format!("Start-MpScan -ScanType CustomScan -ScanPath {}", ps_quote(f)), Duration::from_secs(1800));
     }
-    let active = files.is_empty()
-        && rows(DEFENDER, "SELECT * FROM MSFT_MpThreat")
+    if files.is_empty() {
+        ps_timeout("Start-MpScan -ScanType QuickScan", Duration::from_secs(3600)); // in memory or the registry
+    }
+    let active = || {
+        rows(DEFENDER, "SELECT * FROM MSFT_MpThreat")
             .iter()
-            .any(|t| t.get("ThreatID").map(num) == Some(id) && t.get("IsActive") == Some(&json!(true)));
-    if active {
-        return Ok(fail("Defender couldn't remove it yet - restart the PC, or run Windows Security > Scan options > \
-            Microsoft Defender Offline scan."));
+            .any(|t| t.get("ThreatID").map(num) == Some(id) && t.get("IsActive") == Some(&json!(true)))
+    };
+    let end = epoch() + win::DEFENDER_ACTS_WITHIN.as_secs_f64();
+    loop {
+        let still: Vec<&str> = files.iter().map(|f| f.as_str()).filter(|f| !win::gone(f)).collect();
+        if still.is_empty() && !(files.is_empty() && active()) {
+            return Ok(done("Quarantined - you can restore it from this report if it was a mistake."));
+        }
+        if epoch() > end {
+            return Ok(fail(if still.is_empty() {
+                "Defender couldn't remove it yet - restart the PC, or run Windows Security > Scan options > Microsoft \
+                    Defender Offline scan."
+                    .into()
+            } else {
+                format!("Defender couldn't quarantine it yet (it may be in use - restart and run a quick scan): {}", still.join(", "))
+            }));
+        }
+        std::thread::sleep(Duration::from_secs(1));
     }
-    Ok(done("Quarantined - you can restore it from this report if it was a mistake."))
 }
 
 fn restore(det: &Value) -> Result<Value> {

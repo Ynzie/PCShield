@@ -564,10 +564,11 @@ pub fn protection_status() -> Value {
     let st = rows(DEFENDER, "SELECT * FROM MSFT_MpComputerStatus").into_iter().next().unwrap_or_default();
     let get = |k: &str| st.get(k).cloned().unwrap_or_default();
     let on = |k: &str| get(k).as_bool().unwrap_or(false);
-    let active = rows(DEFENDER, "SELECT ThreatID, IsActive FROM MSFT_MpThreat")
+    let threats: Vec<Value> = crate::scanner::open_threats()
+        .unwrap_or_default()
         .iter()
-        .filter(|t| t.get("IsActive").and_then(Value::as_bool).unwrap_or(false))
-        .count();
+        .map(|t| json!({"name": t["name"], "location": t["location"]}))
+        .collect();
     let others: Vec<&Value> = products.iter().filter(|p| p["defender"] == json!(false)).map(|p| &p["name"]).collect();
     json!({
         "others": others,
@@ -578,7 +579,7 @@ pub fn protection_status() -> Value {
         "tamper": on("IsTamperProtected"),
         "defs_updated": cim_time(&get("AntivirusSignatureLastUpdated")).map(|t| t.format("%Y-%m-%d %H:%M").to_string()),
         "defs_version": get("AntivirusSignatureVersion"),
-        "active_threats": active,
+        "threats": threats,
     })
 }
 

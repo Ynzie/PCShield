@@ -1,4 +1,5 @@
 //! Scan reports: one JSON file each, newest 100 kept.
+use super::checks::{defender_detections, threat_state};
 use crate::paths;
 use crate::util::*;
 use anyhow::{bail, Context, Result};
@@ -56,6 +57,24 @@ pub fn save_report(r: &Value) -> Result<()> {
     Ok(())
 }
 
+/// A report with what happened to its undecided threats since, for example in Windows Security.
+pub fn current_report(id: &str) -> Result<Value> {
+    let mut r = get_report(id)?;
+    let waiting = |d: &Value| s(d, "category") == "threat" && s(d, "state") == "found";
+    let dets = r["detections"].as_array_mut().context("That report is damaged.")?;
+    if dets.iter().any(waiting) {
+        let now = defender_detections(None).unwrap_or_default();
+        for d in dets.iter_mut().filter(|d| waiting(d)) {
+            if let Some(t) = now.iter().find(|t| t["id"] == d["id"] && t["resolved"] == json!(true)) {
+                d["state"] = json!(threat_state(t));
+                d["status_text"] = t["status_text"].clone();
+            }
+        }
+        r["summary"] = summarize(&r);
+    }
+    Ok(r)
+}
+
 pub fn get_report(id: &str) -> Result<Value> {
     let data = std::fs::read(file(id)?).context("Report not found.")?;
     serde_json::from_slice(&data).context("That report is damaged.")
@@ -76,7 +95,11 @@ pub fn list_reports() -> Vec<Value> {
 }
 
 pub fn last_report() -> Option<Value> {
-    files().into_iter().find_map(row)
+    let mut last = files().into_iter().find_map(row)?;
+    if let Ok(now) = current_report(s(&last, "id")) {
+        last["summary"] = now["summary"].clone();
+    }
+    Some(last)
 }
 
 pub fn delete_report(id: &str) -> Result<Value> {

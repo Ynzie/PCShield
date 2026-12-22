@@ -41,6 +41,19 @@ async def main():
             txt = await pg.inner_text("#main")
             check(f"tab {tab} renders", len(txt) > 40 and "Couldn't" not in txt, txt[:80])
 
+        # --- dashboard: names the threat, follows changes by itself, and leads somewhere
+        await pg.goto(BASE + "&theme=kara"); await pg.wait_for_timeout(900)
+        txt = await pg.inner_text("#main")
+        check("dashboard names the threat", "1 active threat" in txt and "FreeRobux_Installer.exe" in txt, txt[:200])
+        await pg.evaluate("""() => { const old = window.MOCK.dashboard;
+            window.MOCK.dashboard = async () => { const d = await old(); d.protection.threats = []; return d; };
+            window.dispatchEvent(new Event('focus')); }""")
+        await pg.wait_for_timeout(700)
+        check("dashboard updates by itself", "active threat" not in await pg.inner_text("#main"))
+        await pg.goto(BASE + "&theme=kara"); await pg.wait_for_timeout(900)
+        await pg.click("#dThreats"); await pg.wait_for_timeout(700)
+        check("threat link starts a scan", await pg.is_visible("#scanLive"))
+
         # --- scanner sub tabs
         await pg.goto(BASE + "&theme=kara"); await pg.wait_for_timeout(500)
         await pg.click(".tab:has-text('Scanner')")

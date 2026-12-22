@@ -120,11 +120,32 @@ async function viewDash(el) {
   const d = await api.dashboard();
   if (!el.isConnected) return;  // user switched tabs while this was loading
   if (!d || d.error) { el.innerHTML = '<div class="empty">Couldn\'t load status.</div>'; return; }
+  drawDash(el, d);
+}
+
+// Keep the open dashboard current: every 20 s, and when the window is shown again.
+const dashKey = d => JSON.stringify({...d, scan: d.scan.running});
+async function refreshDash() {
+  const el = $('#view');
+  if (S.tab !== 'dash' || document.hidden || S.dashBusy || !S.dashKey) return;
+  let d;
+  try { d = await backend().dashboard(); } catch (e) { return; }
+  if (S.tab !== 'dash' || !el.isConnected || S.dashBusy || !d || d.error || dashKey(d) === S.dashKey) return;
+  drawDash(el, d);
+}
+
+function drawDash(el, d) {
+  S.dashKey = dashKey(d);
+  S.dashBusy = false;
   const p = d.protection, ls = d.last_scan;
   const issues = [];
   if (!p.realtime) issues.push(['bad', 'Real-time protection is off', p.others.length ? `${esc(p.others.join(', '))} is in control and Defender is passive.` : 'Turn it on in Windows Security.']);
-  if (p.active_threats) issues.push(['bad', `${p.active_threats} active threat(s)`, 'Open the latest scan report to choose what to do.']);
-  if (ls && ls.summary && ls.summary.open) issues.push(['warn', `${ls.summary.open} item(s) waiting for your decision`, 'From the last scan.']);
+  const th = p.threats || [];
+  if (th.length) issues.push(['bad', `${th.length} active threat${th.length > 1 ? 's' : ''}`,
+    th.slice(0, 5).map(t => `<span style="word-break:break-all">${esc(t.name)}${t.location ? ' - ' + esc(t.location) : ''}</span>`).join('')
+    + (th.length > 5 ? `<span>and ${th.length - 5} more</span>` : '')
+    + '<a id="dThreats">Run a quick scan to deal with ' + (th.length > 1 ? 'them' : 'it') + ' →</a>']);
+  if (ls && ls.summary && ls.summary.open) issues.push(['warn', `${ls.summary.open} item${ls.summary.open > 1 ? 's' : ''} waiting for your decision`, '<a id="dOpen">Open the last scan report →</a>']);
   if (!ls) issues.push(['warn', 'No scan yet', 'Run a quick scan to get a baseline.']);
   if (p.others.length) issues.push(['warn', 'Another antivirus is installed', `${esc(p.others.join(', '))}. If it's a trial you don't pay for, remove it and Defender takes over for free.`]);
   const level = issues.some(i => i[0] === 'bad') ? 'bad' : issues.length ? 'warn' : '';
@@ -189,17 +210,19 @@ async function viewDash(el) {
       <a id="dPerf">Performance →</a>
     </div>
   </div>`;
+  if ($('#dThreats')) $('#dThreats').onclick = () => d.scan.running ? go('scan', 'scan') : startScan('quick');
+  if ($('#dOpen')) $('#dOpen').onclick = () => { S.report = ls.id; go('scan', 'results'); };
   $('#dQuick').onclick = () => startScan('quick');
   $('#dDeep').onclick = () => startScan('deep');
   if ($('#dReport')) $('#dReport').onclick = () => { S.report = ls.id; go('scan', 'results'); };
-  $('#dDefs').onclick = async e => { e.target.disabled = true; e.target.textContent = 'Updating…'; const r = await api.update_definitions(); if (r.ok) toast(r.message); go('dash'); };
+  $('#dDefs').onclick = async e => { S.dashBusy = true; e.target.disabled = true; e.target.textContent = 'Updating…'; const r = await api.update_definitions(); if (r.ok) toast(r.message); go('dash'); };
   $('#dWS').onclick = () => api.open_url('windowsdefender:');
   $('#dVpnGo').onclick = () => go('vpn');
   $('#dPriv').onclick = () => go('privacy');
   $('#dId').onclick = () => go('identity');
   $('#dPerf').onclick = () => go('perf');
   const v = $('#dVpn');
-  if (v) v.onchange = async () => { v.disabled = true; const r = await api.vpn_toggle(); if (r.ok === false) toast(r.message || 'VPN failed', true); await sleep(1500); refreshTop(); go('dash'); };
+  if (v) v.onchange = async () => { S.dashBusy = true; v.disabled = true; const r = await api.vpn_toggle(); if (r.ok === false) toast(r.message || 'VPN failed', true); await sleep(1500); refreshTop(); go('dash'); };
   if (d.vpn.tunnels.length) api.public_ip().then(ip => { const e = $('#dIp'); if (el.isConnected && e && ip) e.textContent = ip.ip ? `${ip.ip} · ${[ip.city, ip.country].filter(Boolean).join(', ')}` : 'Offline'; });
 }
 
@@ -221,7 +244,7 @@ function viewScan(el) {
 
 async function scanHome(el) {
   el.innerHTML = loading();
-  const [st, reps, mode] = await Promise.all([api.scan_state(), api.reports(), api.review_mode()]);
+  const [st, reps] = await Promise.all([api.scan_state(), api.reports()]);
   if (!el.isConnected) return;  // user switched tabs while this was loading
   const ls = reps && reps[0];
   el.innerHTML = `<div class="grid g2">
@@ -233,15 +256,7 @@ async function scanHome(el) {
         <button class="btn big" id="sDeep" style="background:var(--gloss),linear-gradient(135deg,var(--deep),rgb(var(--acc-rgb)))">Deep scan</button>
       </div>
       <a id="sCustom">Scan a specific folder or drive…</a>
-      <div class="optbar" style="margin:6px 0 0;text-align:left">
-        <label>When threats are found</label>
-        <select id="sMode">
-          <option value="all" ${mode === 'all' ? 'selected' : ''}>Ask me before removing anything</option>
-          <option value="severe" ${mode === 'severe' ? 'selected' : ''}>Ask me, but quarantine severe threats right away</option>
-          <option value="auto" ${mode === 'auto' ? 'selected' : ''}>Let Defender quarantine automatically</option>
-        </select>
-      </div>
-      <div class="muted small" style="max-width:460px">Quick: memory, startup and the places malware usually hides (~2-10 min). Deep: every file on every drive. Both also check for unwanted programs, tampered Windows settings and suspicious startup items. Nothing is changed until you choose.</div>
+      <div class="muted small" style="max-width:460px">Quick: memory, startup and the places malware usually hides (~2-10 min). Deep: every file on every drive. Both also check for unwanted programs, tampered Windows settings and suspicious startup items. Defender quarantines the threats it finds, and you can restore them from the report. Everything else is left alone until you choose.</div>
     </div>
     <div class="panel">
       <h3>Last scan</h3>
@@ -265,10 +280,6 @@ async function scanHome(el) {
   $('#sQuick').onclick = () => startScan('quick');
   $('#sDeep').onclick = () => startScan('deep');
   $('#sCustom').onclick = async () => { const f = await api.pick_folder(); if (f && !f.error) startScan('custom', f); };
-  $('#sMode').onchange = async e => {
-    if (e.target.value === 'auto') toast('Defender will quarantine on its own - you can still restore items from the report.');
-    await api.set_review_mode(e.target.value);
-  };
   if ($('#sView')) $('#sView').onclick = () => { S.report = ls.id; go('scan', 'results'); };
   updateScanProgress(st);
 }
@@ -950,6 +961,9 @@ async function boot() {
   const th = await api.get_theme();
   applyTheme(th && th.theme);
   go('dash');
+  setInterval(refreshDash, 20000);
+  document.addEventListener('visibilitychange', refreshDash);
+  window.addEventListener('focus', refreshDash);
   refreshTop();
   if (th && !th.error && !th.theme) setTimeout(openWelcome, 400);  // first launch: pick a theme
   pollScan();

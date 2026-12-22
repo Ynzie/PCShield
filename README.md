@@ -5,7 +5,8 @@
 Free, Malwarebytes-style security and cleanup app for Windows. It uses **Microsoft Defender** (built into
 Windows) as the scanning engine and adds what Defender doesn't show you: unwanted programs, tampered
 Windows settings, sketchy startup items, bloatware, privacy switches, breach checks, a file shredder and a
-VPN switch. Nothing is ever removed without you choosing it.
+VPN switch. Defender quarantines the threats it finds (you can restore them); nothing else is removed without you
+choosing it.
 
 Windows 10/11 only. Built for a few friends' PCs - expect rough edges on hardware it hasn't seen.
 
@@ -33,13 +34,11 @@ asks for admin when it opens.
 | Settings | Themes, updates, no-prompt shortcut, start with Windows, tray behavior, trusted publishers |
 
 ### How scans handle removals
-- During a PC Shield scan, Defender is set to *report only* for the threat levels you picked, then put back
-  exactly as it was. If PC Shield is killed or the PC turns off mid-scan, a small Windows task does it.
-- Every finding gets a dropdown: **Quarantine / Uninstall / Restore default / Disable** - **Skip this time** -
-  **Exclude from future scans** (or **Trust** the publisher). Quarantined items can be restored.
+- Defender quarantines the threats it finds, usually within half a minute. The report waits for that and shows how it
+  ended; anything quarantined can be restored from there. PC Shield doesn't change Defender's settings to scan.
+- Every other finding gets a dropdown: **Quarantine / Uninstall / Restore default / Disable** - **Skip this time** -
+  **Exclude from future scans** (or **Trust** the publisher).
 - Changes made by programs with a valid signature from a trusted publisher (Riot, Valve, NVIDIA, ...) aren't flagged.
-- If Tamper Protection stops the report-only switch, the report says so and anything Defender quarantined
-  can be restored.
 
 ### Updates
 Settings → **Updates** shows your version and checks this repo's latest release (and once a day on its own,
@@ -116,8 +115,7 @@ that data over on first start.
 `C:\Program Files\PC Shield\PCShield.exe` - the protected copy the tasks below run (made when you turn one on).
 
 Task Scheduler: "PC Shield" (start with Windows), "PC Shield Launcher" (no-prompt shortcut),
-"PC Shield Quick Scan" / "PC Shield Deep Scan" (scheduled scans). "PC Shield Restore Defender" exists only while a
-scan runs.
+"PC Shield Quick Scan" / "PC Shield Deep Scan" (scheduled scans).
 
 ### Removing PC Shield
 Turn off start with Windows and scheduled scans in the app, quit it from the tray, then (admin) run

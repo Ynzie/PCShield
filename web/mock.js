@@ -33,7 +33,7 @@ if (new URLSearchParams(location.search).has('mock')) {
     update_state: () => { const t = (Date.now() - (window.__upd || 0)) / 1000;
       return wait(t < 2 ? {running: true, stage: 'Downloading 1.4.0', done: t * 15e6, total: 31457280} : {running: false, finished: true, stage: 'Updated to 1.4.0 - restarting', done: 31457280, total: 31457280}, 50); },
     dashboard: () => wait({protection: {products: [{name: 'Windows Defender', active: true}], mode: 'Normal', realtime: true, tamper: true, av_enabled: true,
-      defs_updated: '2026-11-18 03:12', defs_version: '1.421.122.0', active_threats: 1, others: []},
+      defs_updated: '2026-11-18 03:12', defs_version: '1.421.122.0', threats: [{name: 'Trojan:Win32/Wacatac.B!ml', location: 'C:\\Users\\Kara\\Downloads\\FreeRobux_Installer.exe'}], others: []},
       last_scan: report, scan: {running: scanning}, vpn: {tunnels: [{name: 'proton-US-FREE-12', type: 'wireguard'}], connected: null, default: 'proton-US-FREE-12'},
       privacy: {private: 3, total: 8}, footprint: {email: 'kara@example.com', count: 4, checked: '2026-11-17T20:11:00'}, health_flags: 3, admin: true}),
     update_definitions: () => wait({ok: true, message: 'Definitions updated.'}, 900),
@@ -49,7 +49,7 @@ if (new URLSearchParams(location.search).has('mock')) {
       d.state = a.action === 'exclude' ? 'ignored' : a.action === 'skip' ? 'skipped' : a.action === 'restore' ? 'restored' : a.action === 'unexclude' ? 'found' : d.category === 'threat' ? 'quarantined' : 'fixed'; });
       report.summary = sum(report); return wait({report, results: acts.map(a => ({id: a.id, name: a.id, ok: true}))}, 700); },
     exclusions: () => wait([{id: 'startup|x', category: 'startup', name: 'Updater', location: 'C:\\Users\\Kara\\AppData\\Roaming\\upd\\upd.exe', added: '2026-11-10T12:00:00'}]),
-    remove_exclusion: () => wait({ok: true}), review_mode: () => wait('all'), set_review_mode: () => wait({ok: true}),
+    remove_exclusion: () => wait({ok: true}),
     schedules: () => wait({quick: {Next: '2026-11-19 12:30', Last: '2026-11-18 12:30', Start: '12:30', Weekly: false, Days: 0, Enabled: true}, deep: {Next: '2026-11-21 03:00', Last: '', Start: '03:00', Weekly: true, Days: 64, Enabled: true}}),
     set_schedule: () => wait({ok: true}), pick_folder: () => wait('D:\\Games'), pick_files: () => wait(['C:\\Users\\Kara\\Documents\\taxes-2025.pdf']),
     startup: () => wait([

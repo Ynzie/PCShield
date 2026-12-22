@@ -282,7 +282,7 @@ pub fn open(mode: Mode, one: OnlyCopy) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     app.run(|_, e| {
         if let RunEvent::Exit = e {
-            scanner::shutdown(desktop::shutting_down()); // stop our scan and put Defender back
+            scanner::shutdown(desktop::shutting_down()); // stop our scan
         }
     });
     Ok(())

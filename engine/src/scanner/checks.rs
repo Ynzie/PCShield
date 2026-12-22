@@ -6,7 +6,7 @@ use crate::win::{self, Hive, RegVal};
 use crate::{paths, trust};
 use anyhow::Result;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 enum Bad {
     Is(u32),
@@ -267,7 +267,7 @@ pub fn threat_files(det: &Value, must_exist: bool) -> Vec<String> {
 fn status_text(n: i64) -> String {
     match n {
         0 => "Unknown", 1 => "Detected", 2 => "Cleaned", 3 => "Quarantined", 4 => "Removed", 5 => "Allowed",
-        6 => "Blocked", 102 => "Quarantine failed", 103 => "Remove failed", 104 => "Allow failed", 105 => "Abandoned",
+        6 => "Blocked", 7 => "Restored", 102 => "Quarantine failed", 103 => "Remove failed", 104 => "Allow failed", 105 => "Abandoned",
         107 => "Block failed",
         n => return n.to_string(),
     }
@@ -284,39 +284,93 @@ fn severity(n: i64) -> &'static str {
     }
 }
 
-/// Newest first, one entry per threat. With `since` (seconds since 1970), older ones only show if still unresolved.
-pub fn defender_detections(since: Option<i64>) -> Result<Vec<Value>> {
-    const UNRESOLVED: [i64; 6] = [1, 5, 102, 103, 105, 107];
-    let threats: HashMap<i64, Obj> = win::wmi(DEFENDER, "SELECT * FROM MSFT_MpThreat")?
+/// Its files were on a drive that's still here, and are gone.
+fn files_gone(resources: &[String]) -> bool {
+    let file = |r: &String| {
+        let p = clean_resource(r).split("->").next().unwrap_or("").trim().to_string();
+        (r.starts_with("file:") || r.starts_with("containerfile:")) && win::gone(&p)
+    };
+    !resources.is_empty() && resources.iter().all(file)
+}
+
+/// Every threat Defender knows about, newest first, one entry each. Defender keeps calling a threat "active" after its
+/// file was deleted, until something scans that place again, so its word alone isn't enough.
+fn threats() -> Result<Vec<(i64, Value)>> {
+    const DEALT_WITH: [i64; 4] = [2, 3, 4, 6];
+    const UNRESOLVED: [i64; 5] = [1, 102, 103, 105, 107];
+    const ALLOWED: [i64; 2] = [5, 7]; // 7: restored from quarantine
+    let known: HashMap<i64, Obj> = win::wmi(DEFENDER, "SELECT * FROM MSFT_MpThreat")?
         .into_iter()
         .map(|t| (t.get("ThreatID").map_or(0, num), t))
         .collect();
-    let mut rows: Vec<(i64, Obj)> = win::wmi(DEFENDER, "SELECT * FROM MSFT_MpThreatDetection")?
-        .into_iter()
-        .map(|r| (r.get("InitialDetectionTime").and_then(cim_time).map_or(0, |t| t.timestamp()), r))
-        .collect();
-    rows.sort_by_key(|r| std::cmp::Reverse(r.0));
-    let mut seen = HashSet::new();
-    let mut out = vec![];
-    for (when, r) in rows {
-        let id = r.get("ThreatID").map_or(0, num);
-        if !seen.insert(id) {
-            continue;
-        }
-        let status = r.get("ThreatStatusID").map_or(0, num);
-        let open = UNRESOLVED.contains(&status);
-        if since.is_some_and(|s| when < s - 60) && !open {
-            continue;
-        }
-        let threat = threats.get(&id);
-        let name = threat.and_then(|t| t.get("ThreatName")?.as_str()).map_or(format!("Threat {id}"), String::from);
-        let files = r.get("Resources").map(strings).unwrap_or_default();
-        out.push(json!({"id": format!("threat|{id}"), "category": "threat", "name": name,
-            "location": files.iter().map(|f| clean_resource(f)).collect::<Vec<_>>().join("; "),
-            "severity": severity(threat.and_then(|t| t.get("SeverityID")).map_or(0, num)),
-            "status_text": status_text(status), "resolved": !open,
-            "when": chrono::DateTime::from_timestamp(when, 0).map(|t| t.to_rfc3339()),
-            "fix": {"action": "remove_threat", "threat_id": id.to_string()}}));
+    let active = |id: i64| known.get(&id).is_some_and(|t| t.get("IsActive") == Some(&json!(true)));
+    let mut found: HashMap<i64, Vec<(i64, i64, Vec<String>)>> = known.keys().filter(|id| active(**id)).map(|id| (*id, vec![])).collect();
+    for r in win::wmi(DEFENDER, "SELECT * FROM MSFT_MpThreatDetection")? {
+        let when = r.get("InitialDetectionTime").and_then(cim_time).map_or(0, |t| t.timestamp());
+        found.entry(r.get("ThreatID").map_or(0, num)).or_default().push((
+            when,
+            r.get("ThreatStatusID").map_or(0, num),
+            r.get("Resources").map(strings).unwrap_or_default(),
+        ));
     }
+    let mut out = vec![];
+    for (id, mut rows) in found {
+        rows.sort_by_key(|r| std::cmp::Reverse(r.0));
+        let is_open = |(_, status, files): &(i64, i64, Vec<String>)| {
+            let left = UNRESOLVED.contains(status) || (active(id) && !ALLOWED.contains(status) && !DEALT_WITH.contains(status));
+            left && !files_gone(files)
+        };
+        // the same threat can sit in several places: it's open while any of them is
+        let still: Vec<_> = rows.iter().filter(|r| is_open(r)).collect();
+        let open = !still.is_empty() || rows.is_empty();
+        let shown = if still.is_empty() { rows.iter().take(1).collect() } else { still };
+        let (when, status) = shown.first().map_or((0, 1), |r| (r.0, r.1));
+        let mut files: Vec<&str> = vec![];
+        for f in shown.iter().flat_map(|r| &r.2).map(|f| clean_resource(f)) {
+            if !files.contains(&f) {
+                files.push(f);
+            }
+        }
+        let gone = !open && UNRESOLVED.contains(&status);
+        let threat = known.get(&id);
+        let name = threat.and_then(|t| t.get("ThreatName")?.as_str()).map_or(format!("Threat {id}"), String::from);
+        out.push((when, json!({"id": format!("threat|{id}"), "category": "threat", "name": name,
+            "location": files.join("; "),
+            "severity": severity(threat.and_then(|t| t.get("SeverityID")).map_or(0, num)),
+            "status_text": if gone { "No longer there".into() } else { status_text(status) },
+            "resolved": !open, "gone": gone, "allowed": !open && ALLOWED.contains(&status),
+            "when": chrono::DateTime::from_timestamp(when, 0).map(|t| t.to_rfc3339()),
+            "fix": {"action": "remove_threat", "threat_id": id.to_string()}})));
+    }
+    out.sort_by_key(|t| std::cmp::Reverse(t.0));
     Ok(out)
+}
+
+/// With `since` (seconds since 1970), older ones only show if they still need dealing with.
+pub fn defender_detections(since: Option<i64>) -> Result<Vec<Value>> {
+    Ok(threats()?
+        .into_iter()
+        .filter(|(when, t)| t["resolved"] == json!(false) || since.is_none_or(|s| *when >= s - 60))
+        .map(|t| t.1)
+        .collect())
+}
+
+/// Threats that still need the user: not dealt with, not allowed in Windows Security and not excluded here.
+pub fn open_threats() -> Result<Vec<Value>> {
+    let ignored = super::ignored();
+    Ok(threats()?
+        .into_iter()
+        .map(|t| t.1)
+        .filter(|t| t["resolved"] == json!(false) && !ignored.contains(s(t, "id")))
+        .collect())
+}
+
+/// What a report calls a threat Defender has finished with.
+pub fn threat_state(t: &Value) -> &'static str {
+    match (&t["allowed"], &t["gone"], &t["resolved"]) {
+        (Value::Bool(true), ..) => "ignored",
+        (_, Value::Bool(true), _) => "fixed",
+        (.., Value::Bool(true)) => "quarantined",
+        _ => "found",
+    }
 }

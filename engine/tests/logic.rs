@@ -35,20 +35,8 @@ fn install_program(pc: &Pc, hive: Hive, key: &str, name: &str, uninstall: &str) 
     pc.reg(hive, &k, "DisplayName", RegVal::str(name));
     pc.reg(hive, &k, "UninstallString", RegVal::str(uninstall));
 }
-/// Defender settings that really change when Set-MpPreference runs.
-fn defender(pc: &Pc, low_to_severe: [i64; 4]) {
-    let set = |v: [i64; 4]| {
-        let row = json!({"LowThreatDefaultAction": v[0], "ModerateThreatDefaultAction": v[1],
-            "HighThreatDefaultAction": v[2], "SevereThreatDefaultAction": v[3]});
-        let mut w = world();
-        w.wmi.retain(|r| r.0 != "MSFT_MpPreference");
-        w.wmi.push(("MSFT_MpPreference".into(), json!([row])));
-    };
-    set(low_to_severe);
-    pc.rule("-LowThreatDefaultAction NoAction", move |_| {
-        set([9; 4]);
-        out(0, "", "")
-    });
+fn defender(pc: &Pc) {
+    pc.wmi("MSFT_MpPreference", json!([{"LowThreatDefaultAction": 0}]));
 }
 fn hold() -> Value {
     settings::get("defender_hold")
@@ -189,11 +177,11 @@ fn protection_status_reads_defender() {
     pc.wmi("MSFT_MpComputerStatus", json!([{"AMRunningMode": "Normal", "RealTimeProtectionEnabled": true,
         "AntivirusEnabled": true, "IsTamperProtected": true, "AntivirusSignatureLastUpdated": "20261118100000.000000+000",
         "AntivirusSignatureVersion": "1.4"}]));
-    pc.wmi("MSFT_MpThreat", json!([{"ThreatID": "1", "IsActive": true}, {"ThreatID": "2", "IsActive": false}]));
+    pc.wmi("MSFT_MpThreat", json!([{"ThreatID": "1", "IsActive": true, "ThreatName": "Bad"}, {"ThreatID": "2", "IsActive": false}]));
     let p = system::protection_status();
     assert_eq!(p["realtime"], true);
     assert_eq!(p["others"], json!(["Norton 360"]));
-    assert_eq!(p["active_threats"], 1);
+    assert_eq!(p["threats"], json!([{"name": "Bad", "location": ""}]));
     assert_eq!(p["products"][0]["active"], true);
     assert!(s(&p, "defs_updated").starts_with("2026-11-18") || s(&p, "defs_updated").starts_with("2026-11-1"));
 }
@@ -334,6 +322,7 @@ fn defender_findings_newest_per_threat() {
         {"ThreatID": "2147", "ThreatStatusID": 1, "InitialDetectionTime": "20330518033320.000000+000",
          "Resources": [r"file:_C:\Users\k\x.exe", r"containerfile:_C:\a.zip->(Zip)b.exe"]}]));
     pc.wmi("MSFT_MpThreat", json!([{"ThreatID": "2147", "ThreatName": "Trojan:Win32/Wacatac.B!ml", "SeverityID": 5}]));
+    world().files.insert(r"C:\Users\k\x.exe".into());
     let d = scanner::defender_detections(Some(1_999_999_000)).unwrap();
     assert_eq!(ids(&d), ["threat|2147"], "old resolved ones drop out, repeats collapse");
     assert_eq!(d[0]["name"], "Trojan:Win32/Wacatac.B!ml");
@@ -400,45 +389,6 @@ fn defender_exclusions_trusted_or_flagged() {
 
 // ================================================================ scanner: Defender's settings
 #[test]
-fn hold_is_put_back_exactly() {
-    let pc = Pc::new();
-    defender(&pc, [2, 0, 3, 0]);
-    let h = scanner::hold_actions("all").unwrap();
-    assert!(h.ok, "{}", h.err);
-    assert_eq!(num(&hold()["prev"]["LowThreatDefaultAction"]), 2);
-    // a second user of the hold shares it, and doesn't end it early
-    drop(scanner::hold_actions("all").unwrap());
-    assert!(!hold().is_null());
-    drop(h);
-    assert!(hold().is_null());
-    let back = &pc.ran("ErrorActionPreference='Stop'; foreach")[0];
-    for want in ["Set-MpPreference -LowThreatDefaultAction Quarantine", "Remove-MpPreference -ModerateThreatDefaultAction",
-        "Set-MpPreference -HighThreatDefaultAction Remove", "Remove-MpPreference -SevereThreatDefaultAction"] {
-        assert!(back.contains(want), "{want} missing: {back}");
-    }
-}
-
-#[test]
-fn hold_notices_tamper_protection() {
-    let pc = Pc::new();
-    pc.wmi("MSFT_MpPreference", json!([{"LowThreatDefaultAction": 0}])); // the change is ignored
-    let h = scanner::hold_actions("all").unwrap();
-    assert!(!h.ok && h.err.contains("Tamper"), "{}", h.err);
-    drop(h);
-    assert!(hold().is_null());
-}
-
-#[test]
-fn unreadable_defender_settings_are_left_alone() {
-    let pc = Pc::new();
-    world().wmi_down = true;
-    let h = scanner::hold_actions("all").unwrap();
-    assert!(!h.ok);
-    drop(h);
-    assert!(pc.ran("MpPreference").is_empty(), "must not touch what it can't put back");
-}
-
-#[test]
 fn leftover_hold_is_recovered_even_if_the_process_id_was_reused() {
     let pc = Pc::new();
     world().pids.insert(4242, 5000.0); // some other program has the ID now
@@ -447,11 +397,10 @@ fn leftover_hold_is_recovered_even_if_the_process_id_was_reused() {
     scanner::recover();
     assert!(hold().is_null());
     assert_eq!(pc.ran("-LowThreatDefaultAction Quarantine").len(), 1);
-    // a live scheduled scan's hold is not ours to end
+    // an older version is still scanning: not ours to end
     settings::save("defender_hold", left(4242, 5000.0)).unwrap();
     scanner::recover();
     assert!(!hold().is_null());
-    assert!(scanner::hold_actions("all").is_none());
 }
 
 #[test]
@@ -467,34 +416,9 @@ fn failed_restore_is_retried_next_launch() {
 }
 
 #[test]
-fn failed_restore_never_becomes_the_users_own_setting() {
-    let pc = Pc::new();
-    defender(&pc, [9; 4]); // left in report-only mode by a crash
-    let left = json!({"prev": {"LowThreatDefaultAction": 2}, "hold": ["Low"], "pid": 1, "ctime": 1});
-    settings::save("defender_hold", left).unwrap();
-    pc.rule("Set-MpPreference -LowThreatDefaultAction Quarantine", |_| out(1, "", "service stopped"));
-    let h = scanner::hold_actions("all").unwrap();
-    assert!(!h.ok);
-    drop(h);
-    assert_eq!(hold()["prev"]["LowThreatDefaultAction"], 2, "the only record of the user's setting is gone");
-}
-
-#[test]
-fn hold_is_put_back_even_if_the_settings_file_is_lost() {
-    let pc = Pc::new();
-    defender(&pc, [2, 0, 0, 0]);
-    let h = scanner::hold_actions("all").unwrap();
-    std::fs::remove_file(paths::get().settings()).unwrap();
-    let before = pc.ran("Unregister-ScheduledTask").len();
-    drop(h);
-    assert_eq!(pc.ran("Unregister-ScheduledTask").len(), before + 1);
-    assert!(hold().is_null());
-}
-
-#[test]
 fn cancel_is_repeated_until_defender_stops() {
     let pc = Pc::new();
-    defender(&pc, [0; 4]);
+    defender(&pc);
     pc.rule("Start-MpScan", |_| {
         // misses the first cancel, like Defender does while it's still starting
         wait_until("a second cancel", || world().log.iter().filter(|c| c.contains("-Scan -Cancel")).count() >= 2);
@@ -513,9 +437,9 @@ fn cancel_is_repeated_until_defender_stops() {
 }
 
 #[test]
-fn quitting_mid_scan_puts_defender_back() {
+fn quitting_mid_scan_stops_defender() {
     let pc = Pc::new();
-    defender(&pc, [0; 4]);
+    defender(&pc);
     let (go, gate) = std::sync::mpsc::channel::<()>();
     let gate = Mutex::new(gate);
     pc.rule("Start-MpScan", move |_| {
@@ -524,20 +448,17 @@ fn quitting_mid_scan_puts_defender_back() {
     });
     assert_eq!(scanner::start_scan("quick", None)["ok"], true);
     wait_until("the scan to reach Defender", || !world().log.iter().all(|c| !c.contains("Start-MpScan")));
-    assert!(!hold().is_null());
     scanner::shutdown(false);
-    assert!(hold().is_null(), "Defender left in report-only mode");
     assert_eq!(pc.ran("-Scan -Cancel").len(), 1);
     go.send(()).unwrap();
     wait_until("the scan to end", || !scanner::state().running);
-    assert!(hold().is_null());
 }
 
 // ================================================================ scanner: runs, reports, actions
 #[test]
-fn full_scan_makes_a_report_and_restores_defender() {
+fn full_scan_makes_a_report() {
     let pc = Pc::new();
-    defender(&pc, [0; 4]);
+    defender(&pc);
     pc.rule("Update-MpSignature", |_| out(124, "", "Timed out after 300 s")); // offline must not stop the scan
     install_program(&pc, Hive::HKLM, "tav", "TotalAV", "x");
     world().drives = vec![Drive { letter: 'D', kind: DriveKind::Fixed, used: 1, total: 2, free: 1 },
@@ -548,9 +469,35 @@ fn full_scan_makes_a_report_and_restores_defender() {
     assert_eq!((&r["engine_note"], &r["summary"]["pup"], &r["summary"]["open"]), (&json!(""), &json!(1), &json!(1)));
     let st = scanner::state();
     assert!(!st.running && st.report_id.as_deref() == r["id"].as_str());
-    assert!(hold().is_null() && !paths::get().scan_lock().exists());
+    assert!(!paths::get().scan_lock().exists());
+    assert!(pc.ran("Set-MpPreference").is_empty(), "scans leave Defender's settings alone");
     assert_eq!(scanner::get_report(s(&r, "id")).unwrap(), r);
     assert_eq!(scanner::last_report().unwrap()["id"], r["id"]);
+}
+
+#[test]
+fn scan_waits_to_see_what_defender_did() {
+    let pc = Pc::new();
+    defender(&pc);
+    world().files.insert(r"C:\bad.exe".into());
+    pc.rule("Start-MpScan", |_| {
+        let at = chrono::Utc::now().format("%Y%m%d%H%M%S.000000+000").to_string();
+        let mut w = world();
+        w.wmi.push(("MSFT_MpThreat".into(), json!([{"ThreatID": "5", "ThreatName": "X", "IsActive": true}])));
+        w.wmi.push(("MSFT_MpThreatDetection".into(), json!([{"ThreatID": "5", "ThreatStatusID": 1, "InitialDetectionTime": at,
+            "Resources": [r"file:_C:\bad.exe"]}])));
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            let mut w = world();
+            w.files.remove(r"C:\bad.exe");
+            w.wmi.retain(|r| r.0 != "MSFT_MpThreatDetection");
+            w.wmi.push(("MSFT_MpThreatDetection".into(), json!([{"ThreatID": "5", "ThreatStatusID": 3,
+                "InitialDetectionTime": at, "Resources": [r"file:_C:\bad.exe"]}])));
+        });
+        out(0, "", "")
+    });
+    let r = scanner::run_scan("quick", None).unwrap();
+    assert_eq!((&r["detections"][0]["state"], &r["summary"]["open"]), (&json!("quarantined"), &json!(0)), "{r}");
 }
 
 #[test]
@@ -564,7 +511,7 @@ fn unreadable_results_are_not_reported_as_all_clear() {
 #[test]
 fn defender_errors_are_shown_in_the_report() {
     let pc = Pc::new();
-    defender(&pc, [0; 4]);
+    defender(&pc);
     pc.rule("Start-MpScan", |_| out(1, "", "The service is disabled."));
     assert_eq!(scanner::run_scan("quick", None).unwrap()["engine_note"], "The service is disabled.");
 }
@@ -572,7 +519,7 @@ fn defender_errors_are_shown_in_the_report() {
 #[test]
 fn scan_waits_for_defender_to_restart() {
     let pc = Pc::new();
-    defender(&pc, [0; 4]);
+    defender(&pc);
     pc.rule("Update-MpSignature", |_| {
         world().wmi_down = true;
         std::thread::spawn(|| {
@@ -615,7 +562,7 @@ fn one_scan_at_a_time() {
 #[test]
 fn cancel_gives_a_partial_report() {
     let pc = Pc::new();
-    defender(&pc, [0; 4]);
+    defender(&pc);
     pc.rule("Start-MpScan", |_| {
         std::thread::sleep(Duration::from_millis(200));
         out(1, "", "canceled")
@@ -669,19 +616,73 @@ fn cancelled_uninstall_is_not_marked_fixed() {
     assert_eq!((&r["results"][0]["ok"], &r["report"]["detections"][0]["state"]), (&json!(true), &json!("found")));
 }
 
+/// What Defender really answers, seen with a test virus on Windows: "active" stays on after a threat is dealt with.
 #[test]
-fn quarantine_touches_only_that_threat() {
+fn only_threats_that_need_the_user_count_as_active() {
     let pc = Pc::new();
-    defender(&pc, [0; 4]);
-    let det = json!({"id": "threat|5", "category": "threat", "name": "X", "state": "found", "location": r"C:\gone.exe",
+    let threat = |id: &str| json!({"ThreatID": id, "IsActive": true, "ThreatName": format!("T{id}"), "SeverityID": 5});
+    let seen = |id: &str, status: i64, file: &str| json!({"ThreatID": id, "ThreatStatusID": status,
+        "InitialDetectionTime": "20261222151918.137000+000", "Resources": [file]});
+    pc.wmi("MSFT_MpThreat", json!([threat("1"), threat("2"), threat("3"), threat("4"), threat("5"), threat("6"), threat("7")]));
+    pc.wmi("MSFT_MpThreatDetection", json!([
+        seen("1", 1, r"file:_C:\still\here.exe"),
+        seen("2", 1, r"file:_C:\deleted\by-hand.exe"),
+        seen("3", 5, r"file:_C:\still\allowed.exe"),
+        seen("4", 1, r"file:_C:\still\excluded.exe"),
+        seen("5", 3, r"file:_C:\still\quarantined.exe"),
+        seen("6", 1, r"runkey:_HKLM\Software\Run\x"), // not a file: can't tell, so it counts
+        seen("7", 3, r"file:_C:\one.exe"), seen("7", 1, r"file:_C:\still\second-copy.exe")]));
+    for f in ["here", "allowed", "excluded", "quarantined", "second-copy"] {
+        world().files.insert(format!(r"C:\still\{f}.exe"));
+    }
+    settings::save("ignored", json!(["threat|4"])).unwrap();
+    let open = scanner::open_threats().unwrap();
+    let mut open = ids(&open);
+    open.sort();
+    assert_eq!(open, ["threat|1", "threat|6", "threat|7"]);
+    let all = scanner::defender_detections(None).unwrap();
+    let state = |id: &str| scanner::threat_state(all.iter().find(|t| t["id"] == json!(id)).unwrap());
+    assert_eq!(["threat|1", "threat|2", "threat|3", "threat|5"].map(state), ["found", "fixed", "ignored", "quarantined"]);
+}
+
+#[test]
+fn report_shows_what_defender_did_later() {
+    let pc = Pc::new();
+    scanner::save_report(&json!({"id": "late", "detections": [{"id": "threat|5", "category": "threat", "name": "X",
+        "state": "found"}], "summary": {"open": 1}})).unwrap();
+    assert_eq!(scanner::last_report().unwrap()["summary"]["open"], 1, "Defender knows nothing new");
+    pc.wmi("MSFT_MpThreat", json!([{"ThreatID": "5", "IsActive": false}]));
+    pc.wmi("MSFT_MpThreatDetection", json!([{"ThreatID": "5", "ThreatStatusID": 3, "Resources": [r"file:_C:\x.exe"]}]));
+    assert_eq!(scanner::current_report("late").unwrap()["detections"][0]["state"], "quarantined");
+    assert_eq!(scanner::last_report().unwrap()["summary"]["open"], 0);
+}
+
+#[test]
+fn quarantine_waits_until_the_file_is_gone() {
+    let pc = Pc::new();
+    let det = |f: &str| json!({"id": "threat|5", "category": "threat", "name": "X", "state": "found", "location": f,
         "fix": {"action": "remove_threat", "threat_id": "5"}});
-    scanner::save_report(&json!({"id": "q", "detections": [det]})).unwrap();
-    let r = scanner::apply_actions("q", &[json!({"id": "threat|5", "action": "fix"})]).unwrap();
+    let try_it = |f: &str| {
+        scanner::save_report(&json!({"id": "q", "detections": [det(f)]})).unwrap();
+        scanner::apply_actions("q", &[json!({"id": "threat|5", "action": "fix"})]).unwrap()
+    };
+    world().files.insert(r"C:\bad.exe".into());
+    let t = std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(1500)); // Defender takes a while
+        world().files.remove(r"C:\bad.exe");
+    });
+    let r = try_it(r"C:\bad.exe");
+    t.join().unwrap();
     assert_eq!(r["report"]["detections"][0]["state"], "quarantined", "{r}");
-    assert!(pc.ran("Remove-MpThreat").is_empty());
     assert_eq!(pc.ran("-ThreatIDDefaultAction_Ids 5 -ThreatIDDefaultAction_Actions Quarantine").len(), 1);
-    assert_eq!(pc.ran("Start-MpScan -ScanType QuickScan").len(), 1);
-    assert!(hold().is_null());
+    assert_eq!(pc.ran(r"-ScanPath 'C:\bad.exe'").len(), 1);
+    assert!(pc.ran("NoAction").is_empty(), "report-only mode would stop Defender from acting");
+
+    world().files.insert(r"C:\stuck.exe".into());
+    let r = try_it(r"C:\stuck.exe");
+    assert_eq!((&r["results"][0]["ok"], &r["report"]["detections"][0]["state"]), (&json!(false), &json!("found")));
+    assert_eq!(try_it(r"C:\gone.exe")["results"][0]["message"], "It's already gone.");
+    assert!(pc.ran("Remove-MpThreat").is_empty());
 }
 
 #[test]

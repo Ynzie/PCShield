@@ -102,18 +102,13 @@ fn dispatch(method: &str, a: &Args, host: &Arc<dyn Host>) -> Result<Value> {
         "scan_state" => json!(scanner::state()),
         "cancel_scan" => scanner::cancel_scan(),
         "reports" => json!(scanner::list_reports()),
-        "report" => scanner::get_report(a.text(0))?,
+        "report" => scanner::current_report(a.text(0))?,
         "delete_report" => scanner::delete_report(a.text(0))?,
         "apply_actions" => {
             scanner::apply_actions(a.text(0), a.0.get(1).and_then(Value::as_array).map_or(&[][..], Vec::as_slice))?
         }
         "exclusions" => json!(scanner::exclusions()),
         "remove_exclusion" => scanner::remove_exclusion(a.text(0))?,
-        "review_mode" => json!(scanner::review_mode()),
-        "set_review_mode" => {
-            let m = Some(a.text(0)).filter(|m| matches!(*m, "all" | "severe" | "auto")).unwrap_or("all");
-            save("review_mode", json!(m))?
-        }
         "schedules" => scanner::get_schedules(),
         "set_schedule" => scanner::set_schedule(a.text(0), a.flag(1, false), a.text(2), a.text(3), a.text(4))?,
 

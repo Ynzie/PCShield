@@ -431,6 +431,14 @@ pub fn exists(p: &str) -> bool {
     Path::new(p).exists()
 }
 
+/// Really gone: Windows says it isn't there, on a drive that is. "No access" doesn't count.
+pub fn gone(p: &str) -> bool {
+    p.get(..3).is_some_and(exists) && matches!(Path::new(p).try_exists(), Ok(false))
+}
+
+/// How long Defender may take to act on what it found. It waits about 25 seconds by itself.
+pub const DEFENDER_ACTS_WITHIN: std::time::Duration = std::time::Duration::from_secs(75);
+
 /// Symlinks and junctions: things that lead somewhere else. OneDrive's online-only files are not links.
 pub fn is_link(p: &Path) -> bool {
     p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink())

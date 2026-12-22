@@ -205,7 +205,8 @@ pub fn wmi(_ns: &str, query: &str) -> anyhow::Result<Vec<Map<String, Value>>> {
     if w.wmi_down {
         anyhow::bail!("WMI isn't answering");
     }
-    let rows = w.wmi.iter().find(|(t, _)| query.contains(t.as_str())).map(|(_, v)| v.clone());
+    let whole_word = |t: &str| query.split(t).nth(1).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()));
+    let rows = w.wmi.iter().find(|(t, _)| whole_word(t)).map(|(_, v)| v.clone());
     Ok(match rows {
         Some(Value::Array(a)) => a.into_iter().filter_map(|v| v.as_object().cloned()).collect(),
         Some(Value::Object(o)) => vec![o],
@@ -224,6 +225,10 @@ pub fn is_dir(p: &str) -> bool {
 pub fn exists(p: &str) -> bool {
     is_file(p) || is_dir(p)
 }
+pub fn gone(p: &str) -> bool {
+    p.len() > 3 && !exists(p)
+}
+pub const DEFENDER_ACTS_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
 pub fn signatures(paths: &[String]) -> HashMap<String, (String, String)> {
     let w = world();
     paths

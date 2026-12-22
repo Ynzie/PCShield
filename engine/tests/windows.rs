@@ -192,59 +192,6 @@ fn defender_settings_match_powershell() {
     scanner::defender_detections(None).unwrap();
 }
 
-/// Not a check by itself: the next one runs it as a separate process.
-#[test]
-#[ignore]
-fn helper_holds_and_dies() {
-    std::mem::forget(scanner::hold_actions("all"));
-    std::process::exit(7);
-}
-
-#[test]
-fn review_mode_holds_and_restores_defender() {
-    let _pc = pc();
-    install::secure_data_dir().unwrap();
-    let read = || {
-        let r = win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpPreference").unwrap().remove(0);
-        ["Low", "Moderate", "High", "Severe"].map(|l| num(&r[&format!("{l}ThreatDefaultAction")]))
-    };
-    // the task that puts Defender back if the PC restarts mid-scan
-    let task = || ps_text("(Get-ScheduledTask -TaskName 'PC Shield Restore Defender' -ErrorAction SilentlyContinue).Principal.UserId");
-    ps("Set-MpPreference -LowThreatDefaultAction Quarantine");
-    let before = read();
-    let h = scanner::hold_actions("all").unwrap();
-    println!("before {before:?}, held {:?}, ok {} {}", read(), h.ok, h.err);
-    if h.ok {
-        assert_eq!(read(), [9; 4]);
-    }
-    assert_eq!(task(), "SYSTEM");
-    // while we're running, the task leaves the hold alone
-    let run_task = || {
-        ps("Start-ScheduledTask -TaskName 'PC Shield Restore Defender'; Start-Sleep 2; \
-            while ((Get-ScheduledTask -TaskName 'PC Shield Restore Defender' -ErrorAction SilentlyContinue).State -eq 'Running') { Start-Sleep 1 }")
-    };
-    run_task();
-    if h.ok {
-        assert_eq!(read(), [9; 4], "the task ended a hold that's in use");
-    }
-    drop(h);
-    assert_eq!(read(), before);
-    assert_eq!(task(), "");
-    // a process that dies mid-scan: the task alone puts Defender back, then removes itself
-    let me = std::env::current_exe().unwrap();
-    let died = std::process::Command::new(me).args(["--exact", "helper_holds_and_dies", "--ignored"]).status().unwrap();
-    assert_eq!(died.code(), Some(7));
-    println!("after dying: {:?}", read());
-    assert_eq!(task(), "SYSTEM");
-    run_task();
-    assert_eq!(read(), before);
-    assert_eq!(task(), "");
-    scanner::recover();
-    assert_eq!(read(), before);
-    assert!(settings::get("defender_hold").is_null());
-    ps("Remove-MpPreference -LowThreatDefaultAction");
-}
-
 #[test]
 fn data_folder_is_locked_and_planted_files_are_dropped() {
     let _pc = pc();
@@ -583,23 +530,44 @@ fn ordinary_user_can_run_the_web_view_in_its_folder_only() {
     assert_eq!(said, "yes no no True");
 }
 
+/// What an older version leaves behind when it dies mid-scan.
+#[test]
+fn defender_left_report_only_by_an_older_version_is_put_back() {
+    let _pc = pc();
+    install::secure_data_dir().unwrap();
+    let read = || {
+        let r = win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpPreference").unwrap().remove(0);
+        ["Low", "Moderate", "High", "Severe"].map(|l| num(&r[&format!("{l}ThreatDefaultAction")]))
+    };
+    let task = "PC Shield Restore Defender";
+    ps_text("Set-MpPreference -LowThreatDefaultAction NoAction -ModerateThreatDefaultAction NoAction \
+        -HighThreatDefaultAction NoAction -SevereThreatDefaultAction NoAction");
+    ps_text(&format!("Register-ScheduledTask -TaskName '{task}' -Action (New-ScheduledTaskAction -Execute cmd) | Out-Null"));
+    settings::save("defender_hold", json!({"pid": 999_999, "ctime": 1.0, "hold": ["Low", "Moderate", "High", "Severe"],
+        "prev": {"LowThreatDefaultAction": 2, "ModerateThreatDefaultAction": 0, "HighThreatDefaultAction": 0,
+            "SevereThreatDefaultAction": 0}})).unwrap();
+    scanner::recover();
+    assert_eq!(read(), [2, 0, 0, 0]);
+    assert!(settings::get("defender_hold").is_null());
+    assert_eq!(ps_text(&format!("(Get-ScheduledTask -TaskName '{task}' -ErrorAction SilentlyContinue).TaskName")), "");
+    ps("Remove-MpPreference -LowThreatDefaultAction");
+}
+
 /// Everything Defender says about its threats, for the log.
 fn threat_state(when: &str) {
     println!("== {when}");
     for t in win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpThreat").unwrap() {
-        println!("threat {} active={} executed={} {}", num(&t["ThreatID"]), t["IsActive"], t["DidThreatExecute"], json!(t.get("Resources")));
+        println!("threat {} active={}", num(&t["ThreatID"]), t["IsActive"]);
     }
     for d in win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpThreatDetection").unwrap() {
-        println!("  detection {} status={} action={} ok={} exec={} first={} changed={} fixed={} {}", num(&d["ThreatID"]), d["ThreatStatusID"],
-            d["CleaningActionID"], d["ActionSuccess"], d["CurrentThreatExecutionStatusID"], d["InitialDetectionTime"],
-            d["LastThreatStatusChangeTime"], d["RemediationTime"], json!(d.get("Resources")));
+        println!("  detection {} status={} first={} fixed={} {}", num(&d["ThreatID"]), d["ThreatStatusID"],
+            d["InitialDetectionTime"], d["RemediationTime"], json!(d.get("Resources")));
     }
-    println!("  dashboard says {}", system::protection_status()["active_threats"]);
 }
 
 /// The industry's harmless test virus goes through everything a user can do with a finding.
 #[test]
-fn a_real_detection_from_scan_to_quarantine() {
+fn a_real_threat_from_scan_to_quarantine_and_back() {
     let _pc = pc();
     install::secure_data_dir().unwrap();
     // GitHub's image leaves whole drives out of Defender's scans
@@ -609,54 +577,50 @@ fn a_real_detection_from_scan_to_quarantine() {
     }
     // backwards, so this file isn't a "virus" itself
     let eicar: String = r"*H+H$!ELIF-TSET-SURIVITNA-DRADNATS-RACIE$}7)CC7)^P(45XZP\4[PA@%P!O5X".chars().rev().collect();
-    let dir = scratch("threat");
-    let folder = text(&dir);
-    let plant = |name: &str| {
-        let f = dir.join(name);
-        if let Err(e) = std::fs::write(&f, &eicar) {
-            println!("couldn't write {name}: {e}");
-        }
-        f
+    let dir = PathBuf::from(r"C:\Users\Public").join(format!("pcshield-threat-{}", random_hex(4)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let threats = |r: &Value| -> Vec<Value> {
+        r["detections"].as_array().unwrap().iter().filter(|d| d["category"] == "threat").cloned().collect()
     };
-    let scan = || {
-        let r = scanner::run_scan("custom", Some(&folder)).unwrap();
-        println!("report: {} {} | {}", r["summary"], r["engine_note"],
-            json!(r["detections"].as_array().unwrap().iter().filter(|d| d["category"] == "threat").collect::<Vec<_>>()));
+    let scan = |state: &str| {
+        let r = scanner::run_scan("custom", Some(&text(&dir))).unwrap();
+        threat_state(&format!("scanned in {} s, expecting {state}: {}", r["duration"], json!(threats(&r))));
         r
     };
     let act = |r: &Value, action: &str| {
-        let ids: Vec<Value> = r["detections"].as_array().unwrap().iter().filter(|d| d["category"] == "threat")
-            .map(|d| json!({"id": d["id"], "action": action})).collect();
-        println!("{action}: {}", scanner::apply_actions(s(r, "id"), &ids).unwrap()["results"]);
+        let ids: Vec<Value> = threats(r).iter().map(|d| json!({"id": d["id"], "action": action})).collect();
+        let done = scanner::apply_actions(s(r, "id"), &ids).unwrap()["results"].clone();
+        threat_state(&format!("{action}: {done}"));
+        assert_eq!(done[0]["ok"], true, "{action}");
     };
-    println!("realtime: {}", system::protection_status()["realtime"]);
-    threat_state("before");
-    let first = plant("a.txt");
-    let r = scan();
-    threat_state("found, nothing done");
-    act(&r, "skip");
-    let _ = std::fs::remove_file(&first);
-    threat_state("deleted by hand");
-    scan();
-    threat_state("deleted by hand, scanned again");
-    let second = plant("b.txt");
-    let r = scan();
-    threat_state("second file found");
-    act(&r, "fix");
-    threat_state("quarantined");
-    println!("file still there: {}", second.exists());
-    scan();
-    threat_state("quarantined, scanned again");
-    let third = plant("c.txt");
-    let r = scan();
-    act(&r, "exclude");
-    threat_state("excluded");
-    scan();
-    threat_state("excluded, scanned again");
-    let _ = std::fs::remove_file(&third);
-    scanner::remove_exclusion("threat|2147519003").unwrap();
+    let count = || system::protection_status()["threats"].as_array().unwrap().len();
+
+    let file = dir.join("a.txt");
+    std::fs::write(&file, &eicar).unwrap();
+    let r = scan("quarantined");
+    assert_eq!((threats(&r)[0]["state"].clone(), file.exists(), count()), (json!("quarantined"), false, 0));
+    act(&r, "restore");
+    assert!(file.exists());
+    let r = scan("nothing: it's allowed now");
+    assert!(threats(&r).iter().all(|t| t["state"] != "found") && file.exists() && count() == 0);
+    // excluded, and taken off the list again: Defender must catch it once more
+    let id = "threat|2147519003";
+    scanner::save_report(&json!({"id": "t-ex", "detections": [{"id": id, "category": "threat", "name": "test", "state": "found",
+        "location": text(&file), "fix": {"action": "remove_threat", "threat_id": "2147519003"}}]})).unwrap();
+    act(&scanner::get_report("t-ex").unwrap(), "exclude");
+    scan("nothing: it's excluded");
+    assert!(file.exists() && count() == 0);
+    scanner::remove_exclusion(id).unwrap();
+    // a finding Defender hasn't dealt with: the user clicks Quarantine
+    ps_text("Set-MpPreference -SevereThreatDefaultAction NoAction");
+    ps_text(&format!("Start-MpScan -ScanType CustomScan -ScanPath {}", ps_quote(&text(&dir))));
+    threat_state("no longer excluded, found");
+    assert_eq!(count(), 1, "still allowed?");
+    ps_text("Remove-MpPreference -SevereThreatDefaultAction");
+    act(&scanner::get_report("t-ex").map(|mut r| { r["detections"][0]["state"] = json!("found"); scanner::save_report(&r).unwrap(); r }).unwrap(), "fix");
+    assert_eq!((file.exists(), count()), (false, 0));
+    let _ = std::fs::remove_dir_all(&dir);
     for p in &left_out {
         ps(&format!("Add-MpPreference -ExclusionPath {}", ps_quote(p)));
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
