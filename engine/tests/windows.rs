@@ -663,96 +663,70 @@ fn a_real_detection_from_scan_to_quarantine() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-struct Exp { dir: PathBuf, eicar: String, pua: String, t: Instant }
-const EID: i64 = 2147519003;
-impl Exp {
-    fn new() -> Self {
-        install::secure_data_dir().unwrap();
-        for p in strings(&win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpPreference").unwrap().remove(0)["ExclusionPath"]) {
-            ps(&format!("Remove-MpPreference -ExclusionPath {}", ps_quote(&p)));
-        }
-        Exp {
-            dir: PathBuf::from(r"C:\Users\Public").join(format!("pcs-exp-{}", random_hex(3))),
-            eicar: r"*H+H$!ELIF-TSET-SURIVITNA-DRADNATS-RACIE$}7)CC7)^P(45XZP\4[PA@%P!O5X".chars().rev().collect(),
-            pua: r"L*M*$!TSET-TCEJBO-DETNAWNU-YLLAITNETOP-RACIE/[5ZP*N5<D):D)+]5X".chars().rev().collect(),
-            t: Instant::now(),
-        }
+#[test]
+fn zz_experiment() {
+    let _pc = pc();
+    install::secure_data_dir().unwrap();
+    for p in strings(&win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpPreference").unwrap().remove(0)["ExclusionPath"]) {
+        ps(&format!("Remove-MpPreference -ExclusionPath {}", ps_quote(&p)));
     }
-    fn say(&self, m: impl std::fmt::Display) { println!("[{:6.1}] {m}", self.t.elapsed().as_secs_f32()); }
-    fn ps(&self, w: &str, c: &str) { let r = ps(c); self.say(format!("{w}: code {} {}", r.code, r.err.lines().next().unwrap_or(""))); }
-    fn file(&self, n: &str, body: &str) -> PathBuf {
-        std::fs::create_dir_all(&self.dir).unwrap();
-        let f = self.dir.join(n);
-        let r = std::fs::write(&f, body);
-        self.say(format!("wrote {n}: {r:?}"));
+    let eicar: String = r"*H+H$!ELIF-TSET-SURIVITNA-DRADNATS-RACIE$}7)CC7)^P(45XZP\4[PA@%P!O5X".chars().rev().collect();
+    let dir = scratch("exp");
+    let id = 2147519003i64;
+    let run_ps = |w: &str, c: &str| { let t = Instant::now(); let r = ps(c); println!("   {w}: code {} {:?} {}", r.code, t.elapsed(), r.err.lines().next().unwrap_or("")); };
+    let prefs = || println!("   prefs {}", ps_text("$p=Get-MpPreference; \"$($p.ThreatIDDefaultAction_Ids) / $($p.ThreatIDDefaultAction_Actions) / $($p.SevereThreatDefaultAction)\""));
+    let scan = |f: &Path| run_ps("scan", &format!("Start-MpScan -ScanType CustomScan -ScanPath {}", ps_quote(&text(f))));
+    let find = |name: &str| {
+        println!("\n######## {name}");
+        run_ps("clear", &format!("Remove-MpPreference -ThreatIDDefaultAction_Ids {id}"));
+        let f = dir.join(format!("{name}.txt"));
+        std::fs::write(&f, &eicar).unwrap();
+        let h = scanner::hold_actions("all").unwrap();
+        println!("   hold ok={} {}", h.ok, h.err);
+        scan(&f);
+        drop(h);
+        println!("   after finding: exists={}", f.exists());
         f
-    }
-    fn scan(&self, f: &Path) { self.ps("scan", &format!("Start-MpScan -ScanType CustomScan -ScanPath {}", ps_quote(&text(f)))); }
-    fn id(&self, id: i64, a: &str) { self.ps(&format!("{id}={a}"), &format!("Add-MpPreference -ThreatIDDefaultAction_Ids {id} -ThreatIDDefaultAction_Actions {a}")); }
-    fn noid(&self, id: i64) { self.ps("clear id", &format!("Remove-MpPreference -ThreatIDDefaultAction_Ids {id}")); }
-    fn hold(&self) -> Option<scanner::Held> { let h = scanner::hold_actions("all"); self.say(format!("HOLD {:?}", h.as_ref().map(|h| h.ok))); h }
-    fn free(&self, h: Option<scanner::Held>) { drop(h); self.say("RELEASED"); }
-    fn wait(&self, fs: &[&PathBuf], secs: u64) {
-        let there = || fs.iter().map(|f| f.symlink_metadata().is_ok()).collect::<Vec<_>>();
-        let mut last = there();
-        self.say(format!("there {last:?}"));
-        for _ in 0..secs * 2 {
-            std::thread::sleep(Duration::from_millis(500));
-            if there() != last { last = there(); self.say(format!("there {last:?}")); }
+    };
+    let watch = |f: &Path| {
+        for s in [0, 5, 10] {
+            std::thread::sleep(Duration::from_secs(s));
+            println!("   +{s}s exists={}", f.exists());
+            if !f.exists() { break; }
         }
-        self.say(format!("after {secs}s"));
-        for t in win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpThreat").unwrap() {
-            println!("     threat {} {} sev={} active={}", num(&t["ThreatID"]), t["ThreatName"], num(&t["SeverityID"]), t["IsActive"]);
-        }
-        for d in win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpThreatDetection").unwrap() {
-            println!("     det {} st={} act={} first={} fixed={} {}", num(&d["ThreatID"]), d["ThreatStatusID"], d["CleaningActionID"],
-                d["InitialDetectionTime"], d["RemediationTime"], json!(d.get("Resources")));
-        }
-    }
-}
+        threat_state("");
+        let _ = std::fs::remove_file(f);
+        scan(&dir);
+        println!("   cleaned, active {}", system::protection_status()["active_threats"]);
+    };
+    let q = |a: &str| run_ps(a, &format!("Add-MpPreference -ThreatIDDefaultAction_Ids {id} -ThreatIDDefaultAction_Actions {a}"));
 
-#[test]
-fn zz1_held_then_released() {
-    let _pc = pc();
-    let x = Exp::new();
-    let f = x.file("1.txt", &x.eicar);
-    let h = x.hold(); x.scan(&f); x.wait(&[&f], 22); x.free(h); x.wait(&[&f], 22);
-    println!("-- now its own id, no scan"); x.id(EID, "Quarantine"); x.wait(&[&f], 22);
-    println!("-- and a scan, no hold"); x.scan(&f); x.wait(&[&f], 25);
-    x.noid(EID);
-    println!("-- released at once, nothing asked");
-    let f = x.file("2.txt", &x.eicar);
-    let h = x.hold(); x.scan(&f); x.free(h); x.wait(&[&f], 25);
-}
+    let f = find("A-as-now-id-then-hold");
+    q("Quarantine");
+    let h = scanner::hold_actions("all"); prefs(); scan(&f); println!("   in hold exists={}", f.exists()); drop(h); watch(&f);
 
-#[test]
-fn zz2_id_against_levels() {
-    let _pc = pc();
-    let x = Exp::new();
-    println!("-- id before hold");
-    let f = x.file("1.txt", &x.eicar);
-    x.id(EID, "Quarantine"); let h = x.hold(); x.scan(&f); x.wait(&[&f], 25);
-    println!("-- same hold, id set again"); x.id(EID, "Quarantine"); x.scan(&f); x.wait(&[&f], 25);
-    x.free(h); x.wait(&[&f], 22);
-    let _ = std::fs::remove_file(&f); x.noid(EID);
-    println!("-- id says leave alone, levels normal");
-    let f = x.file("2.txt", &x.eicar);
-    x.id(EID, "NoAction"); x.scan(&f); x.wait(&[&f], 25);
-    x.noid(EID);
-}
+    let f = find("B-no-hold");
+    q("Quarantine"); prefs(); scan(&f); watch(&f);
 
-#[test]
-fn zz3_like_a_real_pc() {
-    let _pc = pc();
-    let x = Exp::new();
-    x.ps("realtime on", "Set-MpPreference -DisableRealtimeMonitoring $false; Start-Sleep 5");
-    println!("realtime: {}", system::protection_status()["realtime"]);
-    x.ps("pua on", "Set-MpPreference -PUAProtection Enabled");
-    let h = x.hold();
-    let (a, b) = (x.file("a.txt", &x.eicar), x.file("b.txt", &x.pua));
-    x.scan(&x.dir.clone()); x.wait(&[&a, &b], 22); x.free(h); x.wait(&[&a, &b], 22);
-    println!("-- quarantine only the first");
-    x.id(EID, "Quarantine"); x.scan(&a); x.wait(&[&a, &b], 25);
-    x.noid(EID);
-    x.ps("realtime off", "Set-MpPreference -DisableRealtimeMonitoring $true; Set-MpPreference -PUAProtection Disabled");
+    let f = find("C-hold-then-id");
+    let h = scanner::hold_actions("all"); q("Quarantine"); prefs(); scan(&f); println!("   in hold exists={}", f.exists()); drop(h); watch(&f);
+
+    let f = find("D-only-id-no-scan");
+    q("Quarantine"); prefs(); watch(&f);
+
+    let f = find("E-id-then-remove-mpthreat");
+    q("Quarantine"); run_ps("remove", "Remove-MpThreat"); watch(&f);
+
+    let f = find("F-hold-id-remove-mpthreat");
+    q("Quarantine"); let h = scanner::hold_actions("all"); run_ps("remove", "Remove-MpThreat"); println!("   in hold exists={}", f.exists()); drop(h); watch(&f);
+
+    let f = find("G-id-noaction-severe-quarantine-scan");
+    q("NoAction"); prefs(); scan(&f); println!("   id NoAction, default action: exists={}", f.exists());
+    run_ps("remove", "Remove-MpThreat"); println!("   after Remove-MpThreat exists={}", f.exists());
+    q("Quarantine"); scan(&f); watch(&f);
+
+    let f = find("H-not-its-own-id");
+    scan(&f); watch(&f);
+    run_ps("clear", &format!("Remove-MpPreference -ThreatIDDefaultAction_Ids {id}"));
+    println!("quarantine list: {}", run(&scanner::mpcmdrun(), &["-Restore", "-ListAll"], Duration::from_secs(60)).out);
 }
