@@ -9,12 +9,16 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      only:
+        description: Run only the Windows checks with this in their name
 
 permissions:
   contents: write   # needed to create the Release on tag pushes
 
 jobs:
   ui:
+    if: ${{ !inputs.only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -29,6 +33,7 @@ jobs:
           python tests/test_ui.py
 
   engine:
+    if: ${{ !inputs.only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -46,7 +51,7 @@ jobs:
             target
           key: engine-${{ hashFiles('Cargo.lock') }}
       - name: Real Windows checks (Defender, signatures, tasks, folder locks...)
-        run: cargo test --locked -p pcshield-engine --test windows -- --nocapture --test-threads=1
+        run: cargo test --locked -p pcshield-engine --test windows ${{ inputs.only }} -- --nocapture --test-threads=1
 
   build:
     needs: [ui, engine]

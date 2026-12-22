@@ -142,8 +142,8 @@ function drawDash(el, d) {
   if (!p.realtime) issues.push(['bad', 'Real-time protection is off', p.others.length ? `${esc(p.others.join(', '))} is in control and Defender is passive.` : 'Turn it on in Windows Security.']);
   const th = p.threats || [];
   if (th.length) issues.push(['bad', `${th.length} active threat${th.length > 1 ? 's' : ''}`,
-    th.slice(0, 5).map(t => `<span style="word-break:break-all">${esc(t.name)}${t.location ? ' - ' + esc(t.location) : ''}</span>`).join('')
-    + (th.length > 5 ? `<span>and ${th.length - 5} more</span>` : '')
+    th.slice(0, 5).map(t => `<span style="display:block;word-break:break-all">${esc(t.name)}${t.location ? ' - ' + esc(t.location) : ''}</span>`).join('')
+    + (th.length > 5 ? `<span style="display:block">and ${th.length - 5} more</span>` : '')
     + '<a id="dThreats">Run a quick scan to deal with ' + (th.length > 1 ? 'them' : 'it') + ' →</a>']);
   if (ls && ls.summary && ls.summary.open) issues.push(['warn', `${ls.summary.open} item${ls.summary.open > 1 ? 's' : ''} waiting for your decision`, '<a id="dOpen">Open the last scan report →</a>']);
   if (!ls) issues.push(['warn', 'No scan yet', 'Run a quick scan to get a baseline.']);

@@ -624,3 +624,45 @@ fn a_real_threat_from_scan_to_quarantine_and_back() {
         ps(&format!("Add-MpPreference -ExclusionPath {}", ps_quote(p)));
     }
 }
+
+fn zz_watch(name: &str, realtime: bool, body: fn(&Path, &str)) {
+    let _pc = pc();
+    install::secure_data_dir().unwrap();
+    for p in strings(&win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpPreference").unwrap().remove(0)["ExclusionPath"]) {
+        ps(&format!("Remove-MpPreference -ExclusionPath {}", ps_quote(&p)));
+    }
+    if realtime { ps("Set-MpPreference -DisableRealtimeMonitoring $false; Start-Sleep 5"); }
+    let eicar: String = r"*H+H$!ELIF-TSET-SURIVITNA-DRADNATS-RACIE$}7)CC7)^P(45XZP\4[PA@%P!O5X".chars().rev().collect();
+    let dir = PathBuf::from(r"C:\Users\Public").join(format!("zz-{name}-{}", random_hex(3)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("a.txt");
+    println!("realtime {} {:?}", system::protection_status()["realtime"], std::fs::write(&f, &eicar));
+    body(&f, &eicar);
+    if realtime { ps("Set-MpPreference -DisableRealtimeMonitoring $true"); }
+}
+fn zz_follow(f: &Path, secs: u64) {
+    let t = Instant::now();
+    let mut last = String::new();
+    while t.elapsed().as_secs() < secs {
+        let ds: Vec<String> = win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpThreatDetection").unwrap().iter()
+            .map(|d| format!("st={} act={} ok={} err={} changed={} fixed={}", d["ThreatStatusID"], d["CleaningActionID"], d["ActionSuccess"], d["ThreatStatusErrorCode"], d["LastThreatStatusChangeTime"], d["RemediationTime"])).collect();
+        let a: Vec<String> = win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpThreat").unwrap().iter().map(|d| d["IsActive"].to_string()).collect();
+        let now = format!("there={} active={a:?} {ds:?}", f.symlink_metadata().is_ok());
+        if now != last { println!("[{:5.1}] {now}", t.elapsed().as_secs_f32()); last = now; }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+}
+fn zz_scan(f: &Path) { let r = ps(&format!("Start-MpScan -ScanType CustomScan -ScanPath {}", ps_quote(&text(f)))); println!("scan {} {}", r.code, r.err.lines().next().unwrap_or("")); }
+
+#[test]
+fn zza_plain() {
+    zz_watch("a", false, |f, _| { zz_scan(f.parent().unwrap()); zz_follow(f, 60); println!("-- again"); zz_scan(f.parent().unwrap()); zz_follow(f, 45); });
+}
+#[test]
+fn zzb_updated_first() {
+    zz_watch("b", false, |f, _| { ps("Update-MpSignature"); zz_scan(f.parent().unwrap()); zz_follow(f, 90); });
+}
+#[test]
+fn zzc_realtime() {
+    zz_watch("c", true, |f, _| { zz_scan(f.parent().unwrap()); zz_follow(f, 75); });
+}
