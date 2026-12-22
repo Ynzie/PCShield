@@ -582,3 +582,81 @@ fn ordinary_user_can_run_the_web_view_in_its_folder_only() {
     // can write: its own folder yes, PC Shield's data no, VPN keys no; and the browser started
     assert_eq!(said, "yes no no True");
 }
+
+/// Everything Defender says about its threats, for the log.
+fn threat_state(when: &str) {
+    println!("== {when}");
+    for t in win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpThreat").unwrap() {
+        println!("threat {} active={} executed={} {}", num(&t["ThreatID"]), t["IsActive"], t["DidThreatExecute"], json!(t.get("Resources")));
+    }
+    for d in win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpThreatDetection").unwrap() {
+        println!("  detection {} status={} action={} ok={} exec={} first={} changed={} fixed={} {}", num(&d["ThreatID"]), d["ThreatStatusID"],
+            d["CleaningActionID"], d["ActionSuccess"], d["CurrentThreatExecutionStatusID"], d["InitialDetectionTime"],
+            d["LastThreatStatusChangeTime"], d["RemediationTime"], json!(d.get("Resources")));
+    }
+    println!("  dashboard says {}", system::protection_status()["active_threats"]);
+}
+
+/// The industry's harmless test virus goes through everything a user can do with a finding.
+#[test]
+fn a_real_detection_from_scan_to_quarantine() {
+    let _pc = pc();
+    install::secure_data_dir().unwrap();
+    // GitHub's image leaves whole drives out of Defender's scans
+    let left_out = strings(&win::wmi(system::DEFENDER, "SELECT * FROM MSFT_MpPreference").unwrap().remove(0)["ExclusionPath"]);
+    for p in &left_out {
+        ps(&format!("Remove-MpPreference -ExclusionPath {}", ps_quote(p)));
+    }
+    // backwards, so this file isn't a "virus" itself
+    let eicar: String = r"*H+H$!ELIF-TSET-SURIVITNA-DRADNATS-RACIE$}7)CC7)^P(45XZP\4[PA@%P!O5X".chars().rev().collect();
+    let dir = scratch("threat");
+    let folder = text(&dir);
+    let plant = |name: &str| {
+        let f = dir.join(name);
+        if let Err(e) = std::fs::write(&f, &eicar) {
+            println!("couldn't write {name}: {e}");
+        }
+        f
+    };
+    let scan = || {
+        let r = scanner::run_scan("custom", Some(&folder)).unwrap();
+        println!("report: {} {} | {}", r["summary"], r["engine_note"],
+            json!(r["detections"].as_array().unwrap().iter().filter(|d| d["category"] == "threat").collect::<Vec<_>>()));
+        r
+    };
+    let act = |r: &Value, action: &str| {
+        let ids: Vec<Value> = r["detections"].as_array().unwrap().iter().filter(|d| d["category"] == "threat")
+            .map(|d| json!({"id": d["id"], "action": action})).collect();
+        println!("{action}: {}", scanner::apply_actions(s(r, "id"), &ids).unwrap()["results"]);
+    };
+    println!("realtime: {}", system::protection_status()["realtime"]);
+    threat_state("before");
+    let first = plant("a.txt");
+    let r = scan();
+    threat_state("found, nothing done");
+    act(&r, "skip");
+    let _ = std::fs::remove_file(&first);
+    threat_state("deleted by hand");
+    scan();
+    threat_state("deleted by hand, scanned again");
+    let second = plant("b.txt");
+    let r = scan();
+    threat_state("second file found");
+    act(&r, "fix");
+    threat_state("quarantined");
+    println!("file still there: {}", second.exists());
+    scan();
+    threat_state("quarantined, scanned again");
+    let third = plant("c.txt");
+    let r = scan();
+    act(&r, "exclude");
+    threat_state("excluded");
+    scan();
+    threat_state("excluded, scanned again");
+    let _ = std::fs::remove_file(&third);
+    scanner::remove_exclusion("threat|2147519003").unwrap();
+    for p in &left_out {
+        ps(&format!("Add-MpPreference -ExclusionPath {}", ps_quote(p)));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
