@@ -654,15 +654,14 @@ fn zz_follow(f: &Path, secs: u64) {
 }
 fn zz_scan(f: &Path) { let r = ps(&format!("Start-MpScan -ScanType CustomScan -ScanPath {}", ps_quote(&text(f)))); println!("scan {} {}", r.code, r.err.lines().next().unwrap_or("")); }
 
-#[test]
-fn zza_plain() {
-    zz_watch("a", false, |f, _| { zz_scan(f.parent().unwrap()); zz_follow(f, 60); println!("-- again"); zz_scan(f.parent().unwrap()); zz_follow(f, 45); });
+fn zz_run(n: &str) {
+    zz_watch(n, false, |f, _| {
+        for i in 0..2 {
+            let r = scanner::run_scan("custom", Some(&text(f.parent().unwrap()))).unwrap();
+            println!("round {i}: {} s, note [{}] {}", r["duration"], r["engine_note"], json!(r["detections"].as_array().unwrap().iter().filter(|d| d["category"] == "threat").collect::<Vec<_>>()));
+            zz_follow(f, 30);
+        }
+    });
 }
 #[test]
-fn zzb_updated_first() {
-    zz_watch("b", false, |f, _| { ps("Update-MpSignature"); zz_scan(f.parent().unwrap()); zz_follow(f, 90); });
-}
-#[test]
-fn zzc_realtime() {
-    zz_watch("c", true, |f, _| { zz_scan(f.parent().unwrap()); zz_follow(f, 75); });
-}
+fn zzd_scan() { zz_run("d"); }

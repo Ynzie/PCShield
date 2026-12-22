@@ -268,6 +268,7 @@ fn status_text(n: i64) -> String {
     match n {
         0 => "Unknown", 1 => "Detected", 2 => "Cleaned", 3 => "Quarantined", 4 => "Removed", 5 => "Allowed",
         6 => "Blocked", 7 => "Restored", 102 => "Quarantine failed", 103 => "Remove failed", 104 => "Allow failed", 105 => "Abandoned",
+        106 => "Not removed yet",
         107 => "Block failed",
         n => return n.to_string(),
     }
@@ -297,7 +298,7 @@ fn files_gone(resources: &[String]) -> bool {
 /// file was deleted, until something scans that place again, so its word alone isn't enough.
 fn threats() -> Result<Vec<(i64, Value)>> {
     const DEALT_WITH: [i64; 4] = [2, 3, 4, 6];
-    const UNRESOLVED: [i64; 5] = [1, 102, 103, 105, 107];
+    const UNRESOLVED: [i64; 6] = [1, 102, 103, 105, 106, 107];
     const ALLOWED: [i64; 2] = [5, 7]; // 7: restored from quarantine
     let known: HashMap<i64, Obj> = win::wmi(DEFENDER, "SELECT * FROM MSFT_MpThreat")?
         .into_iter()
@@ -317,6 +318,7 @@ fn threats() -> Result<Vec<(i64, Value)>> {
     for (id, mut rows) in found {
         rows.sort_by_key(|r| std::cmp::Reverse(r.0));
         let is_open = |(_, status, files): &(i64, i64, Vec<String>)| {
+            // 106 isn't documented: seen right after a definitions update, with the file still there
             let left = UNRESOLVED.contains(status) || (active(id) && !ALLOWED.contains(status) && !DEALT_WITH.contains(status));
             left && !files_gone(files)
         };
