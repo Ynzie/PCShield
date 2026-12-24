@@ -52,10 +52,20 @@ pub(crate) fn real_path(path: &str) -> String {
 
 pub(crate) const IN_SYSTEM: &str = "inside Windows or Program Files";
 
+const MOVED: &str = "PC Cleaner moved it to another drive - move it back first, or only the link would be destroyed";
+
+/// PC Cleaner's links. Deleting one would look like a shredded file while the contents are still on the other drive.
+fn moved(p: &Path) -> bool {
+    win::is_link(p) && std::fs::read_link(p).is_ok_and(|t| t.components().any(|c| c.as_os_str() == crate::cleaner::mover::SHELF))
+}
+
 /// Why this can't be shredded, if it can't.
 pub fn blocked(path: &str) -> Option<&'static str> {
     if !is_abs(path) {
         return Some("not a full path");
+    }
+    if moved(Path::new(path)) {
+        return Some(MOVED);
     }
     let p = paths::get();
     let lower = |s: &str| norm(s);
@@ -166,6 +176,9 @@ fn remove_link(p: &Path) -> io::Result<()> {
 }
 
 pub fn shred_file(path: &Path, passes: u32) -> io::Result<()> {
+    if moved(path) {
+        return Err(io::Error::other(MOVED));
+    }
     if win::is_link(path) {
         return remove_link(path);
     }

@@ -1064,6 +1064,9 @@ fn a_single_file_moves_too() {
     let f = k.file("Users/sam/Downloads/film.mp4", 5000);
     mover::move_out(&f, &k.d, 1).unwrap();
     assert!(win::is_link(&f) && std::fs::read(&f).unwrap().len() == 5000);
+    // shredding the link would leave the contents on the other drive
+    assert!(shredder::blocked(&text(&f)).unwrap().contains("move it back"));
+    assert!(shredder::shred_file(&f, 1).is_err() && f.exists());
     mover::move_back(&mover::load().unwrap()[0]).unwrap();
     assert!(!win::is_link(&f) && f.metadata().unwrap().len() == 5000 && names(&k.d.join("PC Shield Moved")).is_empty());
 }
