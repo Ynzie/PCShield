@@ -62,16 +62,30 @@ fn checked_ago() -> Option<i64> {
     Some((chrono::Local::now() - t.with_timezone(&chrono::Local)).num_seconds()).filter(|n| *n >= 0)
 }
 
+/// Is the last answer still good? One about a release that wasn't ready is only good for a few minutes.
+fn fresh() -> bool {
+    let keep = if being_built(&settings::get("update_info")) { 600 } else { CHECK_EVERY };
+    checked_ago().is_some_and(|n| n < keep)
+}
+
 pub fn due() -> bool {
-    auto_enabled() && checked_ago().is_none_or(|n| n >= CHECK_EVERY)
+    auto_enabled() && !fresh()
+}
+
+/// A release is public before GitHub has built its exe, which takes about 20 minutes.
+fn being_built(info: &Value) -> bool {
+    let age = chrono::DateTime::parse_from_rfc3339(s(info, "published")).map(|t| (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_minutes());
+    s(info, "download").is_empty() && newer(s(info, "latest"), VERSION) && age.is_ok_and(|m| m < 120)
 }
 
 fn describe(info: &Value, checked: Value) -> Value {
     let latest = s(info, "latest");
-    let available = newer(latest, VERSION);
+    let building = being_built(info);
+    let available = newer(latest, VERSION) && !building;
     let can = available && asset_ok(s(info, "download")) && !s(info, "sha256").is_empty();
     let msg = match (info["none"] == json!(true), available, can) {
         (true, ..) => "No releases published yet.".to_string(),
+        _ if building => format!("Version {latest} is on its way: GitHub is still building it. Check again in about 20 minutes."),
         (_, true, true) => format!("Version {latest} is available."),
         (_, true, false) => format!("Version {latest} is available. Download it from the releases page."),
         _ => "You're on the latest version.".into(),
@@ -86,7 +100,7 @@ fn describe(info: &Value, checked: Value) -> Value {
 
 /// Without `force`, a result less than a day old is reused.
 pub fn check(force: bool) -> Result<Value> {
-    if !force && checked_ago().is_some_and(|n| n < CHECK_EVERY) {
+    if !force && fresh() {
         return Ok(cached());
     }
     let api = format!("https://api.github.com/repos/{REPO}/releases/latest");
@@ -170,7 +184,7 @@ fn install_latest() -> Result<PathBuf> {
         bail!("{}", s(&r, "message"));
     }
     if r["available"] != json!(true) {
-        bail!("Already up to date.");
+        bail!("{}", s(&r, "message"));
     }
     let rel = settings::get("update_info");
     if !asset_ok(s(&rel, "download")) {

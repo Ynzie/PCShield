@@ -1030,7 +1030,7 @@ function drawUpdate(el, r) {
   btn.textContent = r.available ? `Update to ${r.latest}` : 'Update';
   more.innerHTML = r.available ? `<div class="flag good"><span class="ic">⬆</span><div style="flex:1"><b>${esc(r.name || 'Version ' + r.latest)}${r.size ? ' · ' + human(r.size) : ''}</b>
       ${r.notes ? `<span style="white-space:pre-wrap;display:block;max-height:180px;overflow:auto">${esc(r.notes.replace(/^#+\s*/gm, '').replace(/\*\*/g, '').trim())}</span>` : ''}
-      <a id="upPage">See it on GitHub →</a></div></div>` : '';
+      ${r.can_install ? '' : '<a id="upPage">Download it from GitHub →</a>'}</div></div>` : '';
   const pg = more.querySelector('#upPage'); if (pg) pg.onclick = () => api.open_url(r.page);
   topUpdate(r);
 }
@@ -1067,6 +1067,8 @@ function wireUpdates(el, up) {
       }
     }
   };
+  if (S.startUpdate && up && up.can_install) el.querySelector('#upGo').click();  // from the button at the top
+  S.startUpdate = false;
 }
 
 function viewSettings(el) {
@@ -1093,7 +1095,6 @@ async function boot() {
     $('#topAdmin').title = info.admin ? 'Running as administrator' : 'Not running as administrator - some fixes will fail';
   }
   $('#topVpn').onclick = async () => { $('#topVpn').innerHTML = '<span class="spinner"></span> VPN'; const r = await api.vpn_toggle(); if (r && r.ok === false) toast(r.message, true); await sleep(1200); refreshTop(); if (['dash','vpn'].includes(S.tab)) go(S.tab); };
-  $('#topSettings').onclick = () => go('settings');
   const th = await api.get_theme();
   applyTheme(th && th.theme);
   go('dash');
@@ -1103,7 +1104,7 @@ async function boot() {
   refreshTop();
   if (th && !th.error && !th.theme) setTimeout(openWelcome, 400);  // first launch: pick a theme
   pollScan();
-  $('#topUpdate').onclick = () => go('settings');
+  $('#topUpdate').onclick = () => { S.startUpdate = true; go('settings'); };
   const upd = () => api.update_status().then(r => { if (r && !r.error) topUpdate(r); });
   upd(); setTimeout(upd, 30000);  // the daily background check runs ~20 s after start
 }

@@ -1497,6 +1497,23 @@ fn update_check() {
     assert_eq!(updater::parse_release(&release("v1", "md5:abc", None, 1))["sha256"], "");
 }
 
+#[test]
+fn a_release_without_its_exe_yet_is_not_offered() {
+    let _pc = Pc::new();
+    let bare = |ago: i64| json!({"tag_name": "v9.4.0", "assets": [], "html_url": "https://github.com/x",
+        "published_at": (chrono::Utc::now() - chrono::Duration::minutes(ago)).to_rfc3339()});
+    let rel = bare(8);
+    net::testing::serve(move |_| Ok((200, rel.to_string().into_bytes())));
+    let r = updater::check(true).unwrap();
+    assert!(r["available"] == false && s(&r, "message").contains("on its way"), "{r}");
+    settings::save("update_checked", json!((chrono::Local::now() - chrono::Duration::minutes(11)).to_rfc3339())).unwrap();
+    assert!(updater::due(), "looks again soon, not tomorrow");
+    let rel = bare(600);
+    net::testing::serve(move |_| Ok((200, rel.to_string().into_bytes())));
+    let r = updater::check(true).unwrap();
+    assert!(r["available"] == true && r["can_install"] == false, "the build must have failed: {r}");
+}
+
 /// (error, exe in Downloads afterwards, exe it restarts)
 fn try_update(rel: Value, payload: &'static [u8]) -> (String, Vec<u8>, Option<PathBuf>) {
     let _pc = Pc::new();

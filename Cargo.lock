@@ -2286,7 +2286,7 @@ dependencies = [
 
 [[package]]
 name = "pcshield"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "pcshield-engine",
  "serde_json",
@@ -2298,7 +2298,7 @@ dependencies = [
 
 [[package]]
 name = "pcshield-engine"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "base16ct",

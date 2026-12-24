@@ -167,7 +167,10 @@ async def main():
         # --- update available: top badge, notes escaped, install flow
         await pg.goto(BASE + "&theme=kara&upd"); await pg.wait_for_timeout(1200)
         check("top bar shows update", await pg.is_visible("#topUpdate") and "1.4.0" in await pg.inner_text("#topUpdate"))
+        check("one Settings button", await pg.locator("text=⚙ Settings").count() == 1)
         await pg.click("#topUpdate"); await pg.wait_for_timeout(900)
+        check("top button starts the update, not GitHub", "Update PC Shield" in await pg.inner_text("#modalBox") and await pg.locator("#upPage").count() == 0)
+        await pg.click("#modalBox .btn:not(.go)"); await pg.wait_for_timeout(300)
         check("update button + notes", await pg.is_visible("#upGo") and "Faster quick scans" in await pg.inner_text("#upMore"))
         check("release notes are escaped", await pg.locator("#upMore b:has-text('not bold')").count() == 0)
         await pg.click("#upGo"); await pg.wait_for_timeout(300)
