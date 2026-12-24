@@ -699,6 +699,14 @@ fn a_real_folder_moves_with_its_permissions_and_comes_back() {
     assert!(e.contains("ping.exe is running"), "{e}");
     assert!(!win::is_link(&g) && mover::load().unwrap().is_empty());
 
+    // whoami prints the account's name; a missing file or a broken path would give an error code instead
+    std::fs::copy(sys_exe("whoami"), g.join("whoami.exe")).unwrap();
+    let start = || {
+        let r = win::run(&text(&g.join("whoami.exe")), &[], Duration::from_secs(20));
+        (r.code, r.out, r.err)
+    };
+    let was = start();
+    assert!(was.0 == 0 && was.1.contains('\\'), "before the move: {was:?}");
     let note = mover::move_out(&g, &shelf_root, 1).unwrap();
     assert_eq!(note, None);
     let shelf = shelf_root.join(mover::SHELF);
@@ -711,8 +719,7 @@ fn a_real_folder_moves_with_its_permissions_and_comes_back() {
     assert_eq!(rights(&to.join("big.bin")), inner);
     assert_eq!(sddl(&to.join("private.txt")), private);
     assert!(run("attrib", &[&text(&to.join("ro.txt"))], Duration::from_secs(20)).out.contains('R'));
-    let r = win::run(&text(&g.join("ping.exe")), &["-n", "1", "127.0.0.1"], Duration::from_secs(20));
-    assert!(!r.out.is_empty(), "programs start through the link: {r:?}");
+    assert_eq!(start(), was, "programs start through the link just like before");
     let left: Vec<_> = std::fs::read_dir(&me).unwrap().flatten().map(|e| text(&e.path())).filter(|p| p.contains("pcshield-")).collect();
     assert!(left.is_empty(), "{left:?}");
 
