@@ -684,6 +684,10 @@ fn a_real_folder_moves_with_its_permissions_and_comes_back() {
     let (all, private) = (rights(&g), sddl(&g.join("private.txt")));
     let inner = rights(&g.join("big.bin"));
 
+    let model = shelf_root.join("model dir");
+    install::admin_dir(&model).unwrap_or_else(|e| panic!("{e}: {}", sddl(&model)));
+    println!("shelf: {}", sddl(&model));
+
     // in use: nothing may change
     let held = win::open_locked(&g.join("big.bin")).unwrap();
     assert!(mover::move_out(&g, &shelf_root, 1).is_err());
@@ -761,8 +765,20 @@ fn a_held_folder_stays_put() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
-/// The whole of C:, the way the page asks for it. Looks only.
 #[test]
+fn checking_real_user_folders() {
+    let _pc = pc();
+    assert_eq!(cleaner::check_root(Path::new(r"C:\Users"), "C", 0), "");
+    let s = cleaner::state();
+    println!("{} items, small {}, junk {:?}", s.items.len(), human(s.small), s.junk);
+    assert!(s.checked.is_some() && s.small > 0);
+    assert!(s.items.iter().all(|i| !i.path.to_lowercase().contains(r"\appdata\") || !i.verdict.recycle));
+}
+
+/// The whole of C:, the way the page asks for it. Looks only. Takes minutes, so only when asked:
+///     cargo test -p pcshield-engine --test windows checking_a_real_drive -- --ignored --nocapture
+#[test]
+#[ignore]
 fn checking_a_real_drive() {
     let _pc = pc();
     let t = Instant::now();

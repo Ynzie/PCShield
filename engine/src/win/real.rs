@@ -945,3 +945,17 @@ pub fn recycle(p: &Path) -> Result<()> {
         Ok(())
     })
 }
+
+/// A new folder that only admins can change, protected from the moment it exists. Others can open the folder itself,
+/// but what's put inside is closed to them unless it says otherwise.
+pub fn create_admin_dir(p: &Path) -> io::Result<()> {
+    let rules = windows::core::w!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;BU)");
+    unsafe {
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(rules, SDDL_REVISION_1, &mut sd, None)?;
+        let how = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() };
+        let r = CreateDirectoryW(&long(p), Some(&how));
+        LocalFree(Some(HLOCAL(sd.0)));
+        Ok(r?)
+    }
+}

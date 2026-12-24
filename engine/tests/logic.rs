@@ -951,6 +951,17 @@ fn cleaner_knows_what_must_stay() {
         let v = verdict(&shown);
         assert_eq!((v.group, v.recycle, v.movable), (group, recycle, movable), "{p}: {v:?}");
     }
+    // two programs by one maker: naming either would be a guess, and people uninstall what's named
+    k.program("g1", "Alpha", "Acme", Path::new(""));
+    k.file("Program Files/Acme/x", 1);
+    assert_eq!(verdict(&k.c.join("Program Files/Acme")).uninstall.as_deref(), Some("Alpha"));
+    k.program("g2", "Beta", "Acme", Path::new(""));
+    assert_eq!(verdict(&k.c.join("Program Files/Acme")).uninstall, None);
+    k.program("g3", "Microsoft Thing", "Microsoft", Path::new(""));
+    k.file("Program Files/Microsoft/x", 1);
+    assert_eq!(verdict(&k.c.join("Program Files/Microsoft")).uninstall, None);
+    k.file("pkgcache/a.zip", 5000);
+    assert!(!verdict(&k.c.join("pkgcache")).recycle, "a loose folder of archives may be a program's");
     let f = rules::Facts::new();
     for (p, title) in [(r"C:\Windows.old", "Your previous Windows"), (r"C:\pagefile.sys", "Windows memory file"), (r"D:\XboxGames", "Xbox app games")] {
         let v = rules::judge(Path::new(p), &rules::Measure::default(), &f);

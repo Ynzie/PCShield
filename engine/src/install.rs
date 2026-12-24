@@ -272,11 +272,7 @@ fn restrict(path: &Path, users_read: bool) -> bool {
 /// unless that says so itself.
 pub fn admin_dir(path: &Path) -> io::Result<()> {
     if path.symlink_metadata().is_err() {
-        std::fs::create_dir(path)?;
-        let p = text(path);
-        icacls(&[&p, "/setowner", ADMINS]);
-        icacls(&[&p, "/inheritance:r", "/grant:r", &format!("{SYSTEM}:(OI)(CI)F"), "/grant:r", &format!("{ADMINS}:(OI)(CI)F"),
-            "/grant:r", &format!("{USERS}:RX")]);
+        win::create_admin_dir(path)?;
     }
     if win::is_link(path) || !path.is_dir() || !locked(path) {
         return Err(io::Error::other(format!("{} can be changed by other programs. Rename that folder and try again.", path.display())));

@@ -16,7 +16,7 @@ pub struct Measure {
     pub files: usize,
     /// Seconds since 1970: the last time anything in it was made or changed.
     pub newest: u64,
-    /// Videos, photos, music, documents, archives.
+    /// Videos, photos, music, documents.
     pub personal: u64,
     pub biggest: Vec<(u64, String)>,
     pub programs: Vec<(u64, String)>,
@@ -27,8 +27,8 @@ pub struct Measure {
 }
 
 const PERSONAL: &[&str] = &["mp4", "mkv", "mov", "avi", "wmv", "webm", "m4v", "ts", "jpg", "jpeg", "png", "gif", "heic", "raw",
-    "cr2", "nef", "psd", "mp3", "flac", "wav", "m4a", "ogg", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "epub",
-    "zip", "7z", "rar", "iso"];
+    "cr2", "nef", "psd", "mp3", "flac", "wav", "m4a", "ogg", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "epub"];
+const ARCHIVES: &[&str] = &["zip", "7z", "rar", "iso"];
 const INSTALLERS: &[&str] = &["exe", "msi", "iso", "msix", "appx"];
 
 fn ext(p: &Path) -> String {
@@ -183,15 +183,24 @@ impl Facts {
     fn program_inside(&self, n: &str) -> Option<&Program> {
         self.programs.iter().find(|(d, _)| inside(d, n)).map(|(_, p)| p)
     }
-    /// The installed program a folder called this seems to belong to.
+    /// The installed program a folder called this seems to belong to. No guess is better than a wrong one: people
+    /// uninstall what this says.
     fn owner(&self, name: &str) -> Option<&Program> {
+        const TOO_COMMON: &[&str] = &["microsoft", "windows", "tools", "common", "program", "programs", "games", "data", "apps", "visual",
+            "studio", "server", "client", "driver", "drivers", "update", "updater", "installer", "files", "system", "support", "shared", "temp", "cache"];
         let n = name.to_lowercase();
+        if n.len() < 3 || n.starts_with("microsoft") || n.starts_with("visual studio") || TOO_COMMON.contains(&n.as_str()) {
+            return None;
+        }
         let hit = |t: &str| {
             let t = t.to_lowercase();
             t == n || t.split(|c: char| !c.is_alphanumeric()).any(|w| w == n) || (n.len() > 4 && t.contains(&n))
         };
-        let all = || self.programs.iter().map(|(_, p)| p).filter(|_| n.len() > 2);
-        all().find(|p| hit(&p.name)).or_else(|| all().find(|p| hit(&p.publisher)))
+        let only = |by: fn(&Program) -> &str| {
+            let mut all = self.programs.iter().map(|(_, p)| p).filter(|p| hit(by(p)));
+            all.next().filter(|_| all.next().is_none())
+        };
+        self.programs.iter().map(|(_, p)| p).find(|p| p.name.eq_ignore_ascii_case(name)).or_else(|| only(|p| &p.name)).or_else(|| only(|p| &p.publisher))
     }
     fn has_service(&self, n: &str) -> bool {
         let dir = format!("{n}\\");
@@ -389,13 +398,20 @@ fn kind(path: &Path, m: &Measure, f: &Facts) -> Verdict {
                 "A game. Uninstall it in its launcher if you don't play it.".to_string()
             } else {
                 format!("An installed program{}. Don't use it? Uninstall it rather than deleting the folder.",
-                    program.filter(|x| !x.publisher.is_empty()).map_or(String::new(), |x| format!(" by {}", x.publisher)))
+                    program.filter(|x| !x.publisher.is_empty()).map_or(String::new(), |x| format!(" by {}", x.publisher.trim_end_matches('.'))))
             };
             let uninstall = program.filter(|x| !x.uninstall.is_empty()).map(|x| x.name.clone());
             return Verdict { group: "program", title, about, movable: true, uninstall, ..Default::default() };
         }
     }
     if in_program_files {
+        if low == "windowsapps" {
+            return leave("Microsoft Store apps", "Move or uninstall these in Windows Settings > Apps.");
+        }
+        if low.starts_with("windows") || low.starts_with("microsoft") || ["common files", "dotnet", "msbuild", "reference assemblies",
+            "internet explorer", "modifiablewindowsapps"].contains(&low.as_str()) {
+            return leave(name, "Part of Windows or of Microsoft's programs, and shared by others.");
+        }
         let about = match f.owner(&name) {
             Some(o) => format!("Seems to be part of {}. Uninstall that if you don't use it.", o.name),
             None => "Part of a program, but Windows doesn't say which one.".into(),
@@ -435,7 +451,7 @@ fn kind(path: &Path, m: &Measure, f: &Facts) -> Verdict {
             if dir.ends_with("documents") { "Your folder. Programs sometimes keep saves or settings in Documents, so look inside first." } else { "Your folder." }
         } else if INSTALLERS.contains(&ext(path).as_str()) {
             "A setup file or disc image. Once installed, you normally don't need it any more."
-        } else if ["zip", "7z", "rar"].contains(&ext(path).as_str()) {
+        } else if ARCHIVES.contains(&ext(path).as_str()) {
             "An archive. If you've unpacked it, you probably don't need it any more."
         } else {
             "Your file."
@@ -455,8 +471,8 @@ fn kind(path: &Path, m: &Measure, f: &Facts) -> Verdict {
         return Verdict { group: "program", title: name, about: format!("{} is installed in here.", o.name), movable: true,
             uninstall: Some(o.name.clone()), ..Default::default() };
     }
-    if path.is_file() && (!top || PERSONAL.contains(&ext(path).as_str())) || m.size > 0 && m.personal * 10 >= m.size * 9 && m.programs.is_empty() {
-        let about = "Almost all videos, photos, music, documents or archives. Probably yours.";
+    if path.is_file() && (!top || (PERSONAL.contains(&ext(path).as_str()) || ARCHIVES.contains(&ext(path).as_str()))) || m.size > 0 && m.personal * 10 >= m.size * 9 && m.programs.is_empty() {
+        let about = "Almost all videos, photos, music or documents. Probably yours.";
         return Verdict { group: "yours", title: name, about: about.into(), recycle: true, movable: true, usb_ok: true, ..Default::default() };
     }
     let about = match (top.then(|| DRIVERS.iter().find(|d| d.0 == low)).flatten(), f.owner(&name)) {

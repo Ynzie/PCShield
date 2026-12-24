@@ -359,3 +359,6 @@ pub fn recycle(p: &Path) -> anyhow::Result<()> {
     world().recycled.push(p.into());
     Ok(())
 }
+pub fn create_admin_dir(p: &Path) -> io::Result<()> {
+    std::fs::create_dir(p)
+}
