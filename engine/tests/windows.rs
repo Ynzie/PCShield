@@ -646,3 +646,144 @@ fn a_real_threat_from_scan_to_quarantine_and_back() {
         ps(&format!("Add-MpPreference -ExclusionPath {}", ps_quote(p)));
     }
 }
+
+// ---------------------------------------------------------------- PC Cleaner
+fn sddl(p: &Path) -> String {
+    ps_text(&format!("(Get-Acl -LiteralPath {}).Sddl", ps_quote(&text(p))))
+}
+/// Who may do what, however they came to have it.
+fn rights(p: &Path) -> Vec<String> {
+    let t = ps_text(&format!("(Get-Acl -LiteralPath {}).Access | % {{ \"$($_.IdentityReference)|$($_.FileSystemRights)|$($_.AccessControlType)\" }}",
+        ps_quote(&text(p))));
+    let mut v: Vec<String> = t.lines().map(|l| l.trim().to_string()).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+#[test]
+fn a_real_folder_moves_with_its_permissions_and_comes_back() {
+    use cleaner::mover;
+    let _pc = pc();
+    install::secure_data_dir().unwrap();
+    let _ = std::fs::remove_file(paths::get().data.join("moves.json"));
+    let me = paths::get().program_files;
+    let g = Path::new(&me).join("PCS Tést [1] 100%");
+    let shelf_root = scratch("move").canonicalize().unwrap();
+    let shelf_root = PathBuf::from(text(&shelf_root).trim_start_matches(r"\\?\"));
+    let deep = g.join("a".repeat(100)).join("b".repeat(100)).join("c".repeat(60));
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("far.txt"), "far").unwrap();
+    std::fs::write(g.join("big.bin"), vec![7u8; 5_000_000]).unwrap();
+    std::fs::write(g.join("big.bin:Zone.Identifier"), "[ZoneTransfer]\r\nZoneId=3").unwrap();
+    std::fs::write(g.join("private.txt"), "mine").unwrap();
+    std::fs::write(g.join("ro.txt"), "ro").unwrap();
+    run("icacls", &[&text(&g.join("private.txt")), "/inheritance:r", "/grant:r", "*S-1-5-18:F", "/grant:r", "*S-1-5-32-544:F"], Duration::from_secs(20));
+    run("attrib", &["+r", "+h", &text(&g.join("ro.txt"))], Duration::from_secs(20));
+    std::fs::copy(sys_exe("ping"), g.join("ping.exe")).unwrap();
+    let (all, private) = (rights(&g), sddl(&g.join("private.txt")));
+    let inner = rights(&g.join("big.bin"));
+
+    // in use: nothing may change
+    let held = win::open_locked(&g.join("big.bin")).unwrap();
+    assert!(mover::move_out(&g, &shelf_root, 1).is_err());
+    drop(held);
+    let mut c = std::process::Command::new(g.join("ping.exe")).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    let e = format!("{:#}", mover::move_out(&g, &shelf_root, 1).unwrap_err());
+    c.kill().unwrap();
+    c.wait().unwrap();
+    assert!(e.contains("ping.exe is running"), "{e}");
+    assert!(!win::is_link(&g) && mover::load().unwrap().is_empty());
+
+    let note = mover::move_out(&g, &shelf_root, 1).unwrap();
+    assert_eq!(note, None);
+    let shelf = shelf_root.join(mover::SHELF);
+    let to = shelf.join("PCS Tést [1] 100%");
+    assert!(win::is_link(&g) && !win::is_link(&to) && win::acl_locked(&shelf).unwrap());
+    assert_eq!(std::fs::read(g.join("big.bin")).unwrap().len(), 5_000_000);
+    assert!(std::fs::read_to_string(g.join("big.bin:Zone.Identifier")).unwrap().contains("ZoneId=3"), "still marked as downloaded");
+    assert_eq!(std::fs::read_to_string(g.join(deep.strip_prefix(&g).unwrap()).join("far.txt")).unwrap(), "far");
+    assert_eq!(rights(&to), all, "a normal program must not get to change it now");
+    assert_eq!(rights(&to.join("big.bin")), inner);
+    assert_eq!(sddl(&to.join("private.txt")), private);
+    assert!(run("attrib", &[&text(&to.join("ro.txt"))], Duration::from_secs(20)).out.contains('R'));
+    let r = win::run(&text(&g.join("ping.exe")), &["-n", "1", "127.0.0.1"], Duration::from_secs(20));
+    assert!(!r.out.is_empty(), "programs start through the link: {r:?}");
+    let left: Vec<_> = std::fs::read_dir(&me).unwrap().flatten().map(|e| text(&e.path())).filter(|p| p.contains("pcshield-")).collect();
+    assert!(left.is_empty(), "{left:?}");
+
+    let m = mover::load().unwrap().remove(0);
+    assert_eq!(mover::move_back(&m).unwrap(), None);
+    assert!(!win::is_link(&g) && !to.exists() && mover::load().unwrap().is_empty());
+    assert_eq!((rights(&g), sddl(&g.join("private.txt"))), (all, private));
+    assert_eq!(std::fs::read(g.join("big.bin")).unwrap().len(), 5_000_000);
+
+    // one file on its own
+    let f = g.join("big.bin");
+    mover::move_out(&f, &shelf_root, 1).unwrap();
+    assert!(win::is_link(&f) && std::fs::read(&f).unwrap().len() == 5_000_000);
+    assert_eq!(rights(&shelf.join("big.bin")), inner);
+    mover::move_back(&mover::load().unwrap()[0]).unwrap();
+    assert!(!win::is_link(&f) && f.exists());
+    std::fs::remove_dir_all(&g).unwrap();
+    std::fs::remove_dir_all(&shelf_root).unwrap();
+}
+
+#[test]
+fn recycling_is_real_and_can_be_undone() {
+    let d = PathBuf::from(format!(r"C:\pcshield-bin-{}", random_hex(4)));
+    std::fs::create_dir_all(d.join("sub")).unwrap();
+    std::fs::write(d.join("sub").join("x.txt"), vec![1u8; 200_000]).unwrap();
+    let before = win::recycle_bin(r"C:\").expect("C: has a Recycle Bin");
+    assert!(before.limit > 100 << 20, "{before:?}");
+    // in use: stays, whole
+    let held = win::open_locked(&d.join("sub").join("x.txt")).unwrap();
+    assert!(win::recycle(&d).is_err() && d.join("sub").join("x.txt").exists());
+    drop(held);
+    win::recycle(&d).unwrap();
+    let after = win::recycle_bin(r"C:\").unwrap();
+    println!("{before:?} -> {after:?}");
+    assert!(!d.exists() && after.used >= before.used + 200_000);
+}
+
+#[test]
+fn a_held_folder_stays_put() {
+    let d = scratch("hold");
+    let inner = d.join("in");
+    std::fs::create_dir(&inner).unwrap();
+    std::fs::write(inner.join("a"), "a").unwrap();
+    let h = win::hold_dir(&inner).unwrap();
+    assert!(std::fs::rename(&inner, d.join("moved")).is_err() && std::fs::rename(&d, d.with_extension("x")).is_err());
+    std::fs::rename(inner.join("a"), inner.join("b")).unwrap(); // what's in it can still be dealt with
+    std::fs::remove_file(inner.join("b")).unwrap();
+    drop(h);
+    assert_eq!(win::file_system(r"C:\").as_deref(), Some("NTFS"));
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// The whole of C:, the way the page asks for it. Looks only.
+#[test]
+fn checking_a_real_drive() {
+    let _pc = pc();
+    let t = Instant::now();
+    assert_eq!(cleaner::check("C")["ok"], true);
+    while cleaner::state().running {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let s = cleaner::state();
+    println!("checked C: in {:?}, {} unread, small {}", t.elapsed(), s.unread, human(s.small));
+    for i in &s.items {
+        println!("{:>9} {:7} {}{} {} | {} | {}", human(i.size), i.verdict.group, if i.verdict.recycle { "R" } else { "-" },
+            if i.verdict.movable { "M" } else { "-" }, i.path, i.verdict.about, i.verdict.no_move);
+    }
+    assert!(s.checked.is_some() && s.message.is_empty(), "{}", s.message);
+    let win_dir = s.items.iter().find(|i| i.path.eq_ignore_ascii_case(r"C:\Windows")).expect("Windows is listed");
+    assert!(win_dir.verdict.group == "leave" && win_dir.size > 5 << 30);
+    for i in &s.items {
+        let p = i.path.to_lowercase();
+        if p.starts_with(r"c:\windows") || p.starts_with(r"c:\programdata") || p.ends_with(".sys") {
+            assert!(!i.verdict.recycle && !i.verdict.movable, "{}", i.path);
+        }
+        assert!(!(i.verdict.recycle && p.starts_with(r"c:\program files")), "{}", i.path);
+    }
+}

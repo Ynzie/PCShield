@@ -1,6 +1,7 @@
 //! Everything PC Shield does, without any window code. The app calls [`api::call`].
 pub mod api;
 pub mod autostart;
+pub mod cleaner;
 pub mod identity;
 pub mod install;
 pub mod net;

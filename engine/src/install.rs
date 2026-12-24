@@ -268,6 +268,22 @@ fn restrict(path: &Path, users_read: bool) -> bool {
     icacls(&args)
 }
 
+/// A folder on another drive that only admins can change. Others can open it, but see nothing of what's put inside
+/// unless that says so itself.
+pub fn admin_dir(path: &Path) -> io::Result<()> {
+    if path.symlink_metadata().is_err() {
+        std::fs::create_dir(path)?;
+        let p = text(path);
+        icacls(&[&p, "/setowner", ADMINS]);
+        icacls(&[&p, "/inheritance:r", "/grant:r", &format!("{SYSTEM}:(OI)(CI)F"), "/grant:r", &format!("{ADMINS}:(OI)(CI)F"),
+            "/grant:r", &format!("{USERS}:RX")]);
+    }
+    if win::is_link(path) || !path.is_dir() || !locked(path) {
+        return Err(io::Error::other(format!("{} can be changed by other programs. Rename that folder and try again.", path.display())));
+    }
+    Ok(())
+}
+
 /// One file only admins and SYSTEM can read (VPN keys).
 pub fn restrict_file(path: &Path) -> bool {
     icacls(&[&text(path), "/inheritance:r", "/grant:r", &format!("{SYSTEM}:F"), "/grant:r", &format!("{ADMINS}:F")])

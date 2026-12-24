@@ -29,7 +29,7 @@ asks for admin when it opens.
 | Performance | "Why is it slow?" - HDD system drive, RAM speed/channels, disk space, power plan, live CPU/RAM use |
 | Privacy | Windows ad/tracking switches, remote-access exposure (RDP, AnyDesk, ...), webcam & mic usage log |
 | Identity | Email breach lookup and password leak check |
-| Shredder | Overwrite + delete files for good, TRIM on SSDs, wipe free space |
+| Shredder | **PC Cleaner**: what takes up space on a drive, what it is, clean it or move it to another drive. Also: overwrite + delete files for good, TRIM on SSDs, wipe free space |
 | VPN | On/off switch for WireGuard tunnels (e.g. a free Proton VPN config) and Windows VPN profiles |
 | Settings | Themes, updates, no-prompt shortcut, start with Windows, tray behavior, trusted publishers |
 
@@ -39,6 +39,16 @@ asks for admin when it opens.
 - Every other finding gets a dropdown: **Quarantine / Uninstall / Restore default / Disable** - **Skip this time** -
   **Exclude from future scans** (or **Trust** the publisher).
 - Changes made by programs with a valid signature from a trusted publisher (Riot, Valve, NVIDIA, ...) aren't flagged.
+
+### How PC Cleaner keeps things working
+- Checking a drive changes nothing, and nothing is picked for you. It says so when it doesn't recognize something.
+- Your own files go to the Recycle Bin. Only known junk (old temp files, crash dumps, caches) is deleted right away.
+- **Move** copies to `PC Shield Moved` on the other drive, compares every file, and leaves a link in the old place, so
+  programs and shortcuts still find it. The original is deleted only after that worked. **Move back** undoes it, and a
+  move cut off by a crash or power cut is finished or undone the next time PC Shield starts.
+- It won't touch Windows, Microsoft's programs, browser profiles, cloud-synced folders, or anything with a Windows
+  service or driver in it. Programs only move to a drive inside the PC, not a USB one.
+- Some programs and anti-cheats may still object to running from another drive. Move those back.
 
 ### Updates
 Settings → **Updates** shows your version and checks this repo's latest release (and once a day on its own,
@@ -108,9 +118,11 @@ Preview the UI in any browser with fake data: `web/index.html?mock` (through the
 
 ## Files the app writes
 
-`C:\ProgramData\PCShield\` - `settings.json`, `reports\` (newest 100), `vpn\*.conf`, `icons\`,
+`C:\ProgramData\PCShield\` - `settings.json`, `moves.json` (what PC Cleaner moved), `reports\` (newest 100), `vpn\*.conf`, `icons\`,
 `pcshield.log` (errors - attach it to bug reports). Version 1.2 used `%LOCALAPPDATA%\PCShield\`; 1.3 moves
 that data over on first start.
+
+`X:\PC Shield Moved\` - what you moved with PC Cleaner. Programs still use it, so don't delete it.
 
 `C:\Program Files\PC Shield\PCShield.exe` - the protected copy the tasks below run (made when you turn one on).
 
@@ -118,7 +130,7 @@ Task Scheduler: "PC Shield" (start with Windows), "PC Shield Launcher" (no-promp
 "PC Shield Quick Scan" / "PC Shield Deep Scan" (scheduled scans).
 
 ### Removing PC Shield
-Turn off start with Windows and scheduled scans in the app, quit it from the tray, then (admin) run
+Move back anything PC Cleaner moved, if you want it in its old place (it keeps working either way). Turn off start with Windows and scheduled scans in the app, quit it from the tray, then (admin) run
 `schtasks /delete /tn "PC Shield Launcher" /f`, delete the shortcuts, `C:\Program Files\PC Shield\` and
 `C:\ProgramData\PCShield\`.
 

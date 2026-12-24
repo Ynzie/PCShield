@@ -505,6 +505,8 @@ async function viewStartup(el) {
 
 // ================================================================== BLOATWARE
 async function viewBloat(el, showAll = false) {
+  const find = S.bloatFind; S.bloatFind = null;  // sent here by PC Cleaner
+  if (find) showAll = true;
   el.innerHTML = loading('Scanning installed programs');
   const rows = await api.bloat(showAll);
   if (!el.isConnected) return;  // user switched tabs while this was loading
@@ -520,6 +522,9 @@ async function viewBloat(el, showAll = false) {
   <p class="muted small">Pink = junk worth removing. Amber = optional: vendor RGB/fan apps can stay if you use them for lighting or fan curves.</p>`;
   const boxes = [...el.querySelectorAll('input[data-i]')];
   boxes.forEach(b => b.onchange = () => $('#un').disabled = !boxes.some(x => x.checked));
+  const found = find ? boxes.find(b => rows[+b.dataset.i].name === find) : null;
+  if (found) { found.checked = true; found.onchange(); found.scrollIntoView({block: 'center'}); }
+  else if (find) toast(`${find} isn't in this list. Uninstall it in Windows Settings > Apps.`, true);
   $('#all').onchange = e => viewBloat(el, e.target.checked);
   $('#un').onclick = async () => {
     const sel = boxes.filter(b => b.checked).map(b => rows[+b.dataset.i]);
@@ -678,8 +683,138 @@ async function viewIdentity(el) {
 }
 
 // ================================================================== SHREDDER
+const CLEAN_GROUPS = [
+  ['yours', 'Your files', 'Look through these first. Deleted ones go to the Recycle Bin.'],
+  ['program', 'Programs and games', "Don't use it? Uninstall it. Still use it? It can move to another drive."],
+  ['data', 'Settings and data of programs', 'Not something to delete by hand. Uninstall the program if you no longer use it, or move it.'],
+  ['unsure', 'Not sure', "PC Shield doesn't recognize these, so don't delete them on a guess. A move can be undone."],
+  ['leave', 'Leave alone', 'What these are, so you can stop wondering.']];
+const fmtAge = t => { const d = Math.floor((Date.now() / 1000 - t) / 86400); return !t ? '' : d < 1 ? 'changed today' : d < 60 ? `changed ${d} day${d > 1 ? 's' : ''} ago` : d < 730 ? `not changed for ${Math.round(d / 30)} months` : `not changed for ${Math.floor(d / 365)} years`; };
+
+async function cleanerPanel(box) {
+  box.innerHTML = `<h2>PC Cleaner</h2>
+    <p class="muted small">Shows what takes up space on a drive and what each thing is. Checking changes nothing, and nothing is picked for you.</p>
+    <div class="btnrow" style="margin:12px 0"><select id="cDrive"></select><button class="btn go" id="cGo">Check drive</button><button class="btn sm" id="cStop" style="display:none">Stop</button></div>
+    <div id="cProg"></div><div id="cList"></div><div id="cMoved"></div>`;
+  const q = s => box.querySelector(s);
+  const drives = await api.clean_drives();
+  if (!box.isConnected || !drives || drives.error) return;
+  const label = d => `${d.letter}: ${human(d.free)} free of ${human(d.total)}${d.usb ? ' (USB)' : ''}`;
+  q('#cDrive').innerHTML = drives.map(d => `<option value="${d.letter}">${esc(label(d))}</option>`).join('');
+  const picked = new Set(), open = new Set(['yours', 'program']);
+  let st = null, timer = null;
+
+  const start = async p => {
+    const r = await p;
+    if (r && r.ok === false) toast(r.message, true);
+    poll();
+  };
+  const TITLE = {check: 'Checking', clean: 'Cleaning', recycle: 'Moving to the Recycle Bin', move: 'Moving', undo: 'Moving back', recover: 'Finishing an interrupted move'};
+  const drawProg = () => {
+    const pct = st.total ? Math.min(100, Math.round(st.done / st.total * 100)) : 0;
+    q('#cStop').style.display = st.running && st.kind !== 'recover' ? '' : 'none';
+    q('#cGo').disabled = st.running;
+    q('#cProg').innerHTML = st.running
+      ? `<div class="prog ${pct ? '' : 'ind'}"><i ${pct ? `style="width:${pct}%"` : ''}></i></div><div class="small muted" style="margin:6px 0 10px;word-break:break-all">${TITLE[st.kind] || 'Working'}${pct ? ` ${pct}%` : ''} · ${esc(st.current)}</div>
+         ${st.kind === 'move' || st.kind === 'undo' ? '<div class="small muted">Copies, compares every file, then switches over. The original stays until that has worked.</div>' : ''}`
+      : (st.message || st.problems.length) ? `<div class="flag ${st.problems.length ? 'warn' : 'good'}"><span class="ic">${st.problems.length ? '⚠️' : '✅'}</span><div><b>${esc(st.message || 'Done')}</b>${st.problems.map(p => `<span style="display:block;word-break:break-word">${esc(p)}</span>`).join('')}</div></div>` : '';
+  };
+  const row = i => `<tr><td class="c" style="width:36px">${i.recycle || i.movable ? `<input type="checkbox" data-p="${esc(i.path)}" ${picked.has(i.path) ? 'checked' : ''} ${st.running ? 'disabled' : ''}>` : ''}</td>
+    <td><b>${esc(i.title)}</b><div class="mono muted"><a data-show="${esc(i.path)}" title="Show in Explorer">${esc(i.path)}</a></div>
+      <div class="small">${esc(i.about)}${i.maker ? ` The programs in it are signed by ${esc(i.maker)}.` : ''}</div>
+      ${i.no_move ? `<div class="small muted">Can't be moved: ${esc(i.no_move)}</div>` : ''}
+      ${i.dir && i.biggest.length && i.group !== 'leave' ? `<details class="small muted"><summary>Biggest files inside</summary>${i.biggest.map(b => `<div class="mono">${human(b[0])} · ${esc(b[1].slice(i.path.length).replace(/^[\\/]/, ''))}</div>`).join('')}</details>` : ''}</td>
+    <td class="r small" style="white-space:nowrap"><b>${human(i.size)}</b><div class="muted">${i.group === 'leave' ? '' : fmtAge(i.newest)}</div></td>
+    <td class="r" style="width:90px">${i.uninstall ? `<button class="btn sm" data-un="${esc(i.uninstall)}">Uninstall</button>` : ''}</td></tr>`;
+  const drawList = () => {
+    if (!st.checked) { q('#cList').innerHTML = ''; return; }
+    [...picked].forEach(p => { if (!st.items.some(i => i.path === p)) picked.delete(p); });
+    const to = drives.filter(d => d.letter !== st.drive);
+    const old = q('#cTo') && q('#cTo').value;
+    q('#cList').innerHTML = `
+      <div class="lbl" style="margin-top:14px">Safe to clean</div>
+      ${st.junk.length ? st.junk.map(j => `<div class="trow"><input type="checkbox" data-j="${j.id}" ${st.running ? 'disabled' : ''}><div class="tx"><b>${esc(j.title)}</b><span>${esc(j.about)}</span></div><b>${human(j.size)}</b></div>`).join('')
+        + '<div class="btnrow" style="margin:8px 0 4px"><button class="btn go" id="cClean" disabled>Clean</button></div>' : '<p class="small muted">Nothing worth cleaning.</p>'}
+      <p class="small muted">Old Windows versions and update files: <a id="cWin">Windows' own Storage page</a> removes those safely.</p>
+      ${CLEAN_GROUPS.map(([g, title, hint]) => { const l = st.items.filter(i => i.group === g); return l.length ? `<details class="cgroup" data-g="${g}" ${open.has(g) ? 'open' : ''}><summary><b>${title}</b> <span class="muted small">${l.length} · ${human(l.reduce((a, i) => a + i.size, 0))}</span></summary>
+        <p class="small muted">${hint}</p><table class="sel"><tbody>${l.map(row).join('')}</tbody></table></details>` : ''; }).join('')}
+      <p class="small muted">Checked ${esc(st.checked)}. Things under 100 MB aren't listed: together ${human(st.small)}.${st.unread ? ` ${st.unread} folder${st.unread > 1 ? 's' : ''} or files couldn't be opened, so their size is missing.` : ''}</p>
+      <div class="optbar" id="cActs"><span id="cSum" class="small"></span><span class="grow"></span>
+        <button class="btn" id="cBin">Move to Recycle Bin</button>
+        ${to.length ? `<select id="cTo">${to.map(d => `<option value="${d.letter}">${esc(label(d))}</option>`).join('')}</select><button class="btn go" id="cMove">Move to this drive</button>` : '<span class="small muted">Moving needs a second drive.</span>'}</div>`;
+    if (old && q('#cTo') && to.some(d => d.letter === old)) q('#cTo').value = old;
+    const sel = () => st.items.filter(i => picked.has(i.path));
+    const sum = () => {
+      const l = sel(), n = l.length;
+      q('#cSum').textContent = n ? `${n} picked · ${human(l.reduce((a, i) => a + i.size, 0))}` : 'Pick something above';
+      q('#cBin').disabled = st.running || !n || l.some(i => !i.recycle);
+      q('#cBin').title = l.some(i => !i.recycle) ? 'Only your own files can go to the Recycle Bin' : '';
+      if (q('#cMove')) q('#cMove').disabled = st.running || !n || l.some(i => !i.movable);
+    };
+    box.querySelectorAll('[data-g]').forEach(d => d.ontoggle = () => d.open ? open.add(d.dataset.g) : open.delete(d.dataset.g));
+    box.querySelectorAll('[data-p]').forEach(c => c.onchange = () => { c.checked ? picked.add(c.dataset.p) : picked.delete(c.dataset.p); sum(); });
+    box.querySelectorAll('[data-show]').forEach(a => a.onclick = async () => { const r = await api.clean_show(a.dataset.show); if (r && r.ok === false) toast(r.message, true); });
+    box.querySelectorAll('[data-un]').forEach(b => b.onclick = () => { S.bloatFind = b.dataset.un; go('bloat'); });
+    q('#cWin').onclick = () => api.open_url('ms-settings:storagesense');
+    const junk = [...box.querySelectorAll('[data-j]')];
+    junk.forEach(c => c.onchange = () => q('#cClean').disabled = !junk.some(x => x.checked));
+    if (q('#cClean')) q('#cClean').onclick = async () => {
+      const l = st.junk.filter(j => junk.some(c => c.checked && c.dataset.j === j.id));
+      if (await confirmBox('Clean these?', `<p>Deleted for good, not to the Recycle Bin. Anything in use is skipped.</p><ul>${l.map(j => `<li>${esc(j.title)} · ${human(j.size)}</li>`).join('')}</ul>`, 'Clean')) start(api.clean_junk(l.map(j => j.id)));
+    };
+    const listed = l => `<ul>${l.map(i => `<li>${esc(i.title)} · ${human(i.size)}<div class="mono muted">${esc(i.path)}</div></li>`).join('')}</ul>`;
+    q('#cBin').onclick = async () => {
+      const l = sel();
+      if (await confirmBox('Move to the Recycle Bin?', `<p>You can restore these from the Recycle Bin. The space comes back when you empty it.</p>${listed(l)}`, 'Move to Recycle Bin', 'no')) start(api.clean_recycle(l.map(i => i.path)));
+    };
+    if (q('#cMove')) q('#cMove').onclick = async () => {
+      const l = sel(), to = q('#cTo').value, own = l.every(i => i.group === 'yours');
+      if (await confirmBox(`Move to ${to}:?`, `<p>${own ? 'Close anything that has these open.' : 'Close these programs first, in the tray too.'} Each one is copied and compared, then a link takes its place, so ${own ? 'it still opens from where it was' : 'the program and its settings still find it'}.</p>
+        <p>Drive ${to}: has to stay in the PC. If anything stops working, pick <b>Move back</b> below.</p>${listed(l)}`, 'Move')) start(api.clean_move(l.map(i => i.path), to));
+    };
+    sum();
+  };
+  const drawMoved = async () => {
+    const l = await api.clean_moved();
+    if (!box.isConnected || !l || l.error) return;
+    q('#cMoved').innerHTML = l.length ? `<div class="lbl" style="margin-top:16px">Moved by PC Shield</div><table class="sel"><tbody>${l.map(m => `<tr><td><div class="mono">${esc(m.from)}</div><div class="mono muted">→ ${esc(m.to)}</div>
+      ${m.finished ? m.there ? '' : '<div class="small warn">Not there right now. Is the drive connected?</div>' : '<div class="small warn">Not finished. Restart PC Shield to finish it.</div>'}</td><td class="r small">${human(m.size)}<div class="muted">${esc(m.when)}</div></td>
+      <td class="r"><button class="btn sm" data-back="${esc(m.id)}" ${st.running || !m.finished ? 'disabled' : ''}>Move back</button></td></tr>`).join('')}</tbody></table>` : '';
+    box.querySelectorAll('[data-back]').forEach(b => b.onclick = async () => {
+      const m = l.find(x => x.id === b.dataset.back);
+      if (await confirmBox('Move back?', `<p>Close the program that uses it first. It goes back to:</p><p class="mono">${esc(m.from)}</p>`, 'Move back')) start(api.clean_undo(m.id));
+    });
+  };
+  const poll = async () => {
+    clearTimeout(timer);
+    const s = await api.clean_state();
+    if (!box.isConnected || !s || s.error) return;
+    const was = st;
+    st = s;
+    drawProg();
+    // redrawing on every tick would close what's open and jump the page
+    if (!was || was.running !== s.running) { drawList(); drawMoved(); }
+    if (was && was.running && !s.running) {
+      const now = await api.clean_drives();
+      if (!box.isConnected) return;
+      if (now && !now.error) {
+        const cur = q('#cDrive').value;
+        drives.splice(0, drives.length, ...now);
+        q('#cDrive').innerHTML = drives.map(d => `<option value="${d.letter}">${esc(label(d))}</option>`).join('');
+        q('#cDrive').value = cur;
+        drawList();
+      }
+    }
+    if (st.running) timer = setTimeout(poll, 700);
+  };
+  q('#cGo').onclick = () => { picked.clear(); start(api.clean_check(q('#cDrive').value)); };
+  q('#cStop').onclick = () => api.clean_cancel();
+  await poll();
+  if (st && st.checked && drives.some(d => d.letter === st.drive)) q('#cDrive').value = st.drive;
+}
+
 async function viewShred(el) {
-  el.innerHTML = `<div class="grid g2">
+  el.innerHTML = `<div class="panel" id="cleaner"></div><div class="grid g2">
   <div class="panel">
     <h2>File Shredder</h2>
     <p class="muted small">Permanently deletes files so recovery tools can't bring them back: overwrites the contents, scrambles the name, then deletes. Skips the Recycle Bin.</p>
@@ -733,6 +868,7 @@ async function viewShred(el) {
       : s.finished ? `<div class="flag ${s.errors.length ? 'warn' : 'good'}"><span class="ic">${s.errors.length ? '⚠️' : '✅'}</span><div><b>Shredded ${s.done - s.errors.length} file(s)</b><span>${s.errors.length ? esc(s.errors.slice(0, 5).join(' · ')) : 'Done ' + esc(s.finished)}</span></div></div>` : '';
     if (s.running) setTimeout(pollShred, 700);
   };
+  cleanerPanel($('#cleaner'));
   pollShred();
   const drives = await api.drives();
   if (!el.isConnected) return;  // user switched tabs while this was loading

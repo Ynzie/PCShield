@@ -18,6 +18,8 @@ pub trait Host: Send + Sync {
     fn pick(&self, what: Pick) -> Vec<String>;
     /// Open a link in the user's normal (non-admin) browser.
     fn open_url(&self, url: &str);
+    /// Show a file or folder in Explorer.
+    fn show_in_folder(&self, path: &str);
     fn theme_changed(&self);
     /// Start the updated exe, then quit.
     fn restart(&self, exe: PathBuf);
@@ -138,6 +140,25 @@ fn dispatch(method: &str, a: &Args, host: &Arc<dyn Host>) -> Result<Value> {
         "check_email" => identity::check_email(a.text(0))?,
         "last_footprint" => settings::get("footprint"),
         "check_password" => identity::check_password(a.text(0)),
+
+        // cleaner
+        "clean_drives" => cleaner::drives(),
+        "clean_check" => cleaner::check(a.text(0)),
+        "clean_state" => json!(cleaner::state()),
+        "clean_cancel" => cleaner::cancel(),
+        "clean_junk" => cleaner::clean_junk(a.list(0)),
+        "clean_recycle" => cleaner::recycle(a.list(0)),
+        "clean_move" => cleaner::move_items(a.list(0), a.text(1)),
+        "clean_moved" => cleaner::moved()?,
+        "clean_undo" => cleaner::undo(a.text(0)),
+        "clean_show" => {
+            let p = a.text(0);
+            if !is_abs(p) || p.contains('"') || !win::exists(p) {
+                return Ok(fail("That isn't there any more."));
+            }
+            host.show_in_folder(p);
+            ok()
+        }
 
         // shredder
         "shred_inspect" => shredder::inspect(&a.list(0)),

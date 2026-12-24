@@ -131,3 +131,19 @@ pub struct Memory {
     pub total: u64,
     pub percent: f64,
 }
+
+/// How a file is stored, where that matters for moving it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stored {
+    /// Kept online by OneDrive or similar: opening it downloads it.
+    pub online: bool,
+    /// Encrypted by Windows for one account.
+    pub encrypted: bool,
+}
+
+/// Room for deleted files in a drive's Recycle Bin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bin {
+    pub used: u64,
+    pub limit: u64,
+}

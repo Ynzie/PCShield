@@ -418,6 +418,16 @@ pub fn drive_media() -> HashMap<char, &'static str> {
     partitions().into_iter().filter_map(|(l, d)| Some((l, *disks.get(&d)?))).collect()
 }
 
+/// Drives that can be unplugged.
+pub fn usb_drives() -> HashSet<char> {
+    let usb: HashSet<i64> = rows(STORAGE, "SELECT DeviceId, BusType FROM MSFT_PhysicalDisk")
+        .iter()
+        .filter(|r| r.get("BusType").is_some_and(|b| matches!(num(b), 4 | 7 | 9 | 12 | 13))) // FireWire, USB, network, SD, MMC
+        .filter_map(|r| Some(num(r.get("DeviceId")?)))
+        .collect();
+    partitions().into_iter().filter(|(_, d)| usb.contains(d)).map(|(l, _)| l).collect()
+}
+
 fn cim(class_and_fields: &str) -> Vec<Obj> {
     rows(r"root\cimv2", class_and_fields)
 }

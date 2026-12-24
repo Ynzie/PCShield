@@ -35,6 +35,13 @@ pub struct World {
     pub memory: Memory,
     /// Renames onto these paths fail once, like replacing a running exe.
     pub busy: HashSet<PathBuf>,
+    /// Links onto these paths fail.
+    pub no_link: HashSet<PathBuf>,
+    /// Runs once, right after the first file is copied.
+    pub on_copy: Option<Box<dyn FnOnce() + Send>>,
+    pub recycled: Vec<PathBuf>,
+    pub bin: Option<Bin>,
+    pub file_systems: HashMap<String, String>,
 }
 
 impl PartialOrd for Hive {
@@ -309,5 +316,46 @@ pub fn write_shortcut(lnk: &str, target: &str, args: &str, dir: &str, icon: &str
     let mut w = world();
     w.files.insert(lnk.into());
     w.log.push(format!("SHORTCUT {lnk} -> {target} {args} in {dir} icon {icon}"));
+    Ok(())
+}
+
+pub fn stored(_m: &std::fs::Metadata) -> Stored {
+    Stored::default()
+}
+pub fn make_link(target: &Path, at: &Path, _dir: bool) -> io::Result<()> {
+    if world().no_link.contains(at) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    std::os::unix::fs::symlink(target, at)
+}
+pub fn hold_dir(p: &Path) -> io::Result<std::fs::File> {
+    std::fs::File::open(p)
+}
+pub fn file_system(root: &str) -> Option<String> {
+    Some(world().file_systems.get(root).cloned().unwrap_or("NTFS".into()))
+}
+pub fn copy_file(from: &Path, to: &Path, more: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+    if to.exists() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    let n = std::fs::copy(from, to)?;
+    let f = world().on_copy.take();
+    if let Some(f) = f {
+        f();
+    }
+    if more(n) { Ok(()) } else { Err(io::ErrorKind::Interrupted.into()) }
+}
+pub fn flush_drive(_p: &Path) -> io::Result<()> {
+    Ok(())
+}
+pub fn copy_security(from: &Path, to: &Path, _top: bool) -> io::Result<()> {
+    std::fs::set_permissions(to, from.metadata()?.permissions())
+}
+pub fn recycle_bin(_root: &str) -> Option<Bin> {
+    world().bin
+}
+pub fn recycle(p: &Path) -> anyhow::Result<()> {
+    if p.is_dir() { std::fs::remove_dir_all(p)? } else { std::fs::remove_file(p)? }
+    world().recycled.push(p.into());
     Ok(())
 }

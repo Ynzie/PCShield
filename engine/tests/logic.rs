@@ -823,6 +823,407 @@ fn drive_list_skips_dvds() {
     assert_eq!(shredder::wipe_free_space("C; del")["ok"], false);
 }
 
+// ================================================================ cleaner
+use pcshield_engine::cleaner::{self, mover, rules};
+use pcshield_engine::win::Bin;
+
+/// A PC whose folders really exist, with a second drive.
+struct Disk {
+    pc: Pc,
+    c: PathBuf,
+    d: PathBuf,
+}
+fn disk() -> Disk {
+    let pc = Pc::new();
+    let dir = pc.dir.canonicalize().unwrap();
+    let (c, d) = (dir.join("c"), dir.join("d"));
+    let me = c.join("Users/sam");
+    let mut p = paths::get();
+    p.windows = text(&c.join("Windows"));
+    p.program_files = text(&c.join("Program Files"));
+    p.program_files_x86 = text(&c.join("Program Files (x86)"));
+    p.program_data = text(&c.join("ProgramData"));
+    p.profile = text(&me);
+    p.public = text(&c.join("Users/Public"));
+    p.app_data = text(&me.join("AppData/Roaming"));
+    p.local_app_data = text(&me.join("AppData/Local"));
+    p.personal = ["Desktop", "Documents", "Downloads"].map(|x| text(&me.join(x))).to_vec();
+    for x in [&p.windows, &p.program_files, &p.program_files_x86, &p.program_data, &p.public, &p.app_data, &p.local_app_data].into_iter().chain(&p.personal) {
+        std::fs::create_dir_all(x).unwrap();
+    }
+    std::fs::create_dir_all(&d).unwrap();
+    paths::set(p);
+    Disk { pc, c, d }
+}
+impl Disk {
+    fn file(&self, rel: &str, size: u64) -> PathBuf {
+        let p = self.c.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::File::create(&p).unwrap().set_len(size).unwrap();
+        p
+    }
+    fn game(&self) -> PathBuf {
+        self.file("Games/Big Game/data/level.pak", 3_000_000);
+        self.file("Games/Big Game/empty.txt", 0);
+        std::fs::create_dir_all(self.c.join("Games/Big Game/saves")).unwrap();
+        std::fs::write(self.c.join("Games/Big Game/game.exe"), "MZ game").unwrap();
+        self.c.join("Games/Big Game")
+    }
+    fn program(&self, key: &str, name: &str, by: &str, dir: &Path) {
+        install_program(&self.pc, Hive::HKLM, key, name, "un.exe");
+        self.pc.reg(Hive::HKLM, &format!("{UNINSTALL}\\{key}"), "Publisher", RegVal::str(by));
+        self.pc.reg(Hive::HKLM, &format!("{UNINSTALL}\\{key}"), "InstallLocation", RegVal::str(&text(dir)));
+    }
+}
+fn verdict(p: &Path) -> rules::Verdict {
+    rules::judge(p, &rules::measure(p, &mut |_| true), &rules::Facts::new())
+}
+/// Everything below, with contents.
+fn tree(p: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out = vec![];
+    let mut stack = vec![p.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            let rel = text(e.path().strip_prefix(p).unwrap());
+            if e.path().is_dir() {
+                out.push((rel + "/", vec![]));
+                stack.push(e.path());
+            } else {
+                out.push((rel, std::fs::read(e.path()).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+fn names(p: &Path) -> Vec<String> {
+    let mut v: Vec<_> = std::fs::read_dir(p).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn cleaner_knows_what_must_stay() {
+    let k = disk();
+    k.program("app", "Good App", "Good Inc", &k.c.join("Program Files/Good App"));
+    k.program("ms", "Office", "Microsoft Corporation", &k.c.join("Program Files/Office"));
+    k.program("av", "Guard", "Guard Inc", &k.c.join("Program Files/Guard"));
+    k.pc.reg(Hive::HKLM, r"SYSTEM\CurrentControlSet\Services\guard", "ImagePath",
+        RegVal::str(&format!(r#""{}\guard.exe" -run"#, text(&k.c.join("Program Files/Guard")).to_uppercase())));
+    k.program("inner", "Portable", "", &k.c.join("Users/sam/Downloads/tools/portable"));
+    world().env.insert("OneDrive".into(), text(&k.c.join("Users/sam/Cloud")));
+    // (path, group, recycle, movable)
+    for (p, group, recycle, movable) in [
+        ("Windows/System32/x.dll", "leave", false, false),
+        ("ProgramData/Vendor/x", "leave", false, false),
+        ("Program Files/Common Files/x", "leave", false, false),
+        ("Program Files/Mystery/x.exe", "leave", false, false),
+        ("Program Files/Good App/x.exe", "program", false, true),
+        ("Program Files/Office/x.exe", "leave", false, false),
+        ("Program Files/Guard/guard.exe", "program", false, false),
+        ("Program Files (x86)/Steam/steamapps/common/Hades/h.exe", "program", false, true),
+        ("Users/other/Documents/x", "leave", false, false),
+        ("Users/sam/ntuser.dat", "leave", false, false),
+        ("Users/sam/Cloud/x.mp4", "leave", false, false),
+        ("Users/sam/AppData/Local/Google/x", "leave", false, false),
+        ("Users/sam/AppData/Local/Packages/x", "leave", false, false),
+        ("Users/sam/AppData/LocalLow/Studio/save", "leave", false, false),
+        ("Users/sam/AppData/Roaming/Tool/settings.ini", "data", false, true),
+        ("Users/sam/.gradle/x", "data", false, true),
+        ("Users/sam/Documents/My Games/save", "data", false, true),
+        ("Users/sam/Downloads/tools/portable/p.exe", "leave", false, false),
+        ("Users/sam/Downloads/movie.mp4", "yours", true, true),
+        ("Users/sam/Downloads/setup.exe", "yours", true, true),
+        ("Holiday/film.mkv", "yours", true, true),
+        ("xyz/thing.dat", "unsure", false, true),
+        ("PC Shield Moved/x", "leave", false, false),
+    ] {
+        k.file(p, 5000);
+        // judge what the list would show: the folder, not the file in it
+        let shown = match p {
+            "Program Files (x86)/Steam/steamapps/common/Hades/h.exe" | "Program Files/Good App/x.exe" | "Program Files/Office/x.exe"
+            | "Program Files/Guard/guard.exe" => k.c.join(p).parent().unwrap().into(),
+            _ if p.contains("/tools/") => k.c.join("Users/sam/Downloads/tools"),
+            _ if p.ends_with("/x") || p.ends_with("/save") || p.ends_with(".ini") || p.ends_with(".mkv") || p.ends_with(".dat") && p.contains("xyz")
+                => k.c.join(p).parent().unwrap().to_path_buf(),
+            _ => k.c.join(p),
+        };
+        let v = verdict(&shown);
+        assert_eq!((v.group, v.recycle, v.movable), (group, recycle, movable), "{p}: {v:?}");
+    }
+    let f = rules::Facts::new();
+    for (p, title) in [(r"C:\Windows.old", "Your previous Windows"), (r"C:\pagefile.sys", "Windows memory file"), (r"D:\XboxGames", "Xbox app games")] {
+        let v = rules::judge(Path::new(p), &rules::Measure::default(), &f);
+        assert_eq!((v.group, v.title.as_str(), v.recycle, v.movable), ("leave", title, false, false), "{p}");
+    }
+    for p in ["Users", "Users/sam", "Users/sam/AppData", "Users/sam/Downloads", "Program Files", "Program Files (x86)/Steam"] {
+        assert!(f.look_inside(&k.c.join(p)), "{p} is listed by what's in it");
+    }
+    assert!(!f.look_inside(&k.c.join("Windows")) && !f.look_inside(&k.c.join("xyz")) && !f.look_inside(&k.c.join("Program Files/Good App")));
+}
+
+#[test]
+fn cleaner_lists_big_things_once() {
+    let k = disk();
+    k.file("Users/sam/Downloads/movie.mp4", 300 << 20);
+    k.file("Users/sam/AppData/Local/Temp/new.tmp", 200 << 20);
+    k.file("Program Files (x86)/Steam/steamapps/common/Hades/h.exe", 400 << 20);
+    k.file("xyz/tool.exe", 150 << 20);
+    k.file("small/x", 5 << 20);
+    let exe = k.c.join("xyz/tool.exe");
+    sign(&text(&exe), "Valid", "Some Vendor");
+    std::os::unix::fs::symlink(&k.c, k.c.join("loop")).unwrap();
+    assert_eq!(cleaner::check_root(&k.c, "C", 1), "");
+    let s = cleaner::state();
+    let got: Vec<_> = s.items.iter().map(|i| (base_name(&i.path), i.verdict.group, i.size >> 20)).collect();
+    assert_eq!(got, [("Hades", "program", 400), ("movie.mp4", "yours", 300), ("xyz", "unsure", 150)]);
+    assert_eq!((s.items[2].maker.as_str(), s.small >> 20), ("Some Vendor", 5));
+    assert!(s.junk.is_empty(), "a temp file from today isn't junk yet: {:?}", s.junk);
+}
+
+fn wait_cleaner() -> cleaner::State {
+    wait_until("the cleaner", || !cleaner::state().running);
+    cleaner::state()
+}
+
+#[test]
+fn junk_is_cleaned_and_nothing_else() {
+    let k = disk();
+    let cache = "Users/sam/AppData/Local/Google/Chrome/User Data/Default";
+    k.file(&format!("{cache}/Cache/f_1"), 2 << 20);
+    k.file(&format!("{cache}/Login Data"), 100);
+    k.file("Users/sam/AppData/Local/Temp/today.tmp", 2 << 20);
+    let docs = k.file("Users/sam/Documents/thesis.docx", 10);
+    // a cache folder swapped for a link to somewhere that matters
+    let other = k.c.join("Users/sam/AppData/Local/Google/Chrome/User Data/Profile 1");
+    std::fs::create_dir_all(&other).unwrap();
+    std::os::unix::fs::symlink(docs.parent().unwrap(), other.join("Cache")).unwrap();
+    world().procs = vec![Proc { pid: 5, name: "Chrome.exe".into(), exe: None }];
+    assert_eq!(cleaner::clean_junk(vec!["chrome".into(), "temp".into()])["ok"], true);
+    let s = wait_cleaner();
+    assert!(s.problems.len() == 1 && s.problems[0].contains("close Chrome.exe"), "{:?}", s.problems);
+    assert!(k.c.join(cache).join("Cache/f_1").exists() && k.c.join("Users/sam/AppData/Local/Temp/today.tmp").exists());
+    world().procs.clear();
+    cleaner::clean_junk(vec!["chrome".into()]);
+    assert_eq!(wait_cleaner().message, "Cleaned 2.0 MB.");
+    assert_eq!(names(&k.c.join(cache).join("Cache")), [""; 0]);
+    assert!(k.c.join(cache).join("Login Data").exists() && docs.exists());
+    assert_eq!(cleaner::clean_junk(vec!["nope".into()])["ok"], false);
+}
+
+#[test]
+fn recycling_never_deletes_for_good() {
+    let k = disk();
+    let a = k.file("Users/sam/Downloads/a.iso", 1000);
+    let app = k.file("Program Files/App/x.exe", 1000);
+    let go = |p: &Path| {
+        assert_eq!(cleaner::recycle(vec![text(p)])["ok"], true);
+        wait_cleaner()
+    };
+    assert!(go(&a).problems[0].contains("no Recycle Bin"));
+    world().bin = Some(Bin { used: 0, limit: 999 });
+    assert!(go(&a).problems[0].contains("too big"));
+    world().bin = Some(Bin { used: 500, limit: 1400 });
+    assert!(go(&a).problems[0].contains("Empty it first"));
+    world().bin = Some(Bin { used: 0, limit: 5000 });
+    assert!(go(&app).problems[0].contains("doesn't delete this") && app.exists());
+    assert!(go(&k.c.join("Users/sam/Downloads")).problems.len() == 1);
+    assert!(world().recycled.is_empty() && a.exists());
+    let s = go(&a);
+    assert!(s.problems.is_empty() && !a.exists() && world().recycled == [a], "{:?}", s.problems);
+}
+
+#[test]
+fn a_moved_folder_works_as_before_and_comes_back() {
+    let k = disk();
+    let g = k.game();
+    let before = tree(&g);
+    assert_eq!(mover::move_out(&g, &k.d, 1).unwrap(), None);
+    let there = k.d.join("PC Shield Moved/Big Game");
+    assert!(win::is_link(&g) && !win::is_link(&there));
+    assert_eq!((tree(&g), tree(&there)), (before.clone(), before.clone()));
+    assert_eq!(names(g.parent().unwrap()), ["Big Game"], "nothing left lying around");
+    std::fs::write(g.join("saves/new.sav"), "played").unwrap();
+    // a second thing with the same name gets its own place
+    let g2 = k.file("Elsewhere/Big Game/x", 3).parent().unwrap().to_path_buf();
+    mover::move_out(&g2, &k.d, 1).unwrap();
+    assert_eq!(names(&k.d.join("PC Shield Moved")), ["Big Game", "Big Game (2)"]);
+    let list = cleaner::moved().unwrap();
+    assert_eq!((list.as_array().unwrap().len(), &list[1]["finished"]), (2, &json!(true)));
+    assert_eq!(cleaner::undo(s(&list[1], "id"))["ok"], true);
+    let st = wait_cleaner();
+    assert!(st.problems.is_empty() && st.message.starts_with("Back"), "{:?}", st.problems);
+    assert!(!win::is_link(&g) && g.join("saves/new.sav").exists() && !there.exists());
+    assert_eq!(tree(&g).len(), before.len() + 1);
+    assert_eq!(mover::load().unwrap().len(), 1);
+}
+
+#[test]
+fn a_single_file_moves_too() {
+    let k = disk();
+    let f = k.file("Users/sam/Downloads/film.mp4", 5000);
+    mover::move_out(&f, &k.d, 1).unwrap();
+    assert!(win::is_link(&f) && std::fs::read(&f).unwrap().len() == 5000);
+    mover::move_back(&mover::load().unwrap()[0]).unwrap();
+    assert!(!win::is_link(&f) && f.metadata().unwrap().len() == 5000 && names(&k.d.join("PC Shield Moved")).is_empty());
+}
+
+#[test]
+fn a_move_that_fails_changes_nothing() {
+    let k = disk();
+    let g = k.game();
+    let before = tree(&g);
+    let untouched = |why: &str| {
+        assert!(!win::is_link(&g), "{why}");
+        assert_eq!(tree(&g), before, "{why}");
+        assert_eq!(names(g.parent().unwrap()), ["Big Game"], "{why}");
+        assert!(mover::load().unwrap().is_empty(), "{why}");
+        assert!(!k.d.join("PC Shield Moved").exists() || names(&k.d.join("PC Shield Moved")).is_empty(), "{why}");
+    };
+    let fails = |why: &str| format!("{:#}", mover::move_out(&g, &k.d, 1).expect_err(why));
+
+    world().procs = vec![Proc { pid: 9, name: "game.exe".into(), exe: Some(text(&g.join("game.exe"))) }];
+    assert!(fails("running").contains("game.exe is running"));
+    untouched("running");
+    world().procs.clear();
+
+    world().no_link.insert(g.clone());
+    assert!(fails("link").contains("link"));
+    untouched("no link possible");
+    world().no_link.clear();
+
+    let copied = k.d.join("PC Shield Moved/Big Game/data/level.pak");
+    world().on_copy = Some(Box::new(move || std::fs::write(copied, "bad disk").unwrap()));
+    assert!(fails("damaged").contains("isn't the same"));
+    untouched("damaged copy");
+
+    std::os::unix::fs::symlink("/", g.join("way out")).unwrap();
+    assert!(fails("links").contains("link to another place"));
+    std::fs::remove_file(g.join("way out")).unwrap();
+    untouched("links inside");
+}
+
+#[test]
+fn a_change_during_the_copy_stops_the_move() {
+    let k = disk();
+    let g = k.game();
+    let save = g.join("saves/slot1.sav");
+    let s2 = save.clone();
+    world().on_copy = Some(Box::new(move || std::fs::write(s2, "just saved").unwrap()));
+    assert!(format!("{:#}", mover::move_out(&g, &k.d, 1).unwrap_err()).contains("changed during the copy"));
+    assert_eq!(std::fs::read_to_string(&save).unwrap(), "just saved");
+    assert!(!win::is_link(&g) && mover::load().unwrap().is_empty());
+}
+
+/// Every point where the power could go out: afterwards there's exactly one complete copy, at the old place.
+#[test]
+fn a_power_cut_loses_nothing() {
+    use mover::{Move, Step};
+    let copy = |a: &Path, b: &Path| assert!(std::process::Command::new("cp").arg("-a").args([a, b]).status().unwrap().success());
+    for case in 0..8 {
+        let k = disk();
+        let g = k.game();
+        let before = tree(&g);
+        let shelf = k.d.join("PC Shield Moved");
+        std::fs::create_dir_all(&shelf).unwrap();
+        let to = shelf.join("Big Game");
+        let (from_old, from_new, to_old) = (g.with_file_name("Big Game.pcshield-old"), g.with_file_name("Big Game.pcshield-new"), shelf.join("Big Game.pcshield-old"));
+        let link = || std::os::unix::fs::symlink(&to, &g).unwrap();
+        let step = match case {
+            0 => {
+                // halfway through copying
+                std::fs::create_dir_all(&to).unwrap();
+                Step::Out
+            }
+            1 => {
+                copy(&g, &to);
+                std::fs::rename(&g, &from_old).unwrap();
+                Step::Out
+            }
+            2 => {
+                copy(&g, &to);
+                std::fs::rename(&g, &from_old).unwrap();
+                link();
+                Step::Out
+            }
+            3 => {
+                // halfway through deleting the original
+                copy(&g, &to);
+                std::fs::rename(&g, &from_old).unwrap();
+                std::fs::remove_file(from_old.join("game.exe")).unwrap();
+                link();
+                Step::OutCleaning
+            }
+            4 => {
+                std::fs::rename(&g, &to).unwrap();
+                link();
+                std::fs::create_dir_all(&from_new).unwrap();
+                Step::Back
+            }
+            5 => {
+                copy(&g, &from_new);
+                std::fs::rename(&g, &to_old).unwrap(); // and the link is gone already
+                Step::Back
+            }
+            6 => {
+                copy(&g, &to_old); // back in place, not written down
+                Step::Back
+            }
+            _ => {
+                copy(&g, &to_old);
+                std::fs::remove_file(to_old.join("game.exe")).unwrap();
+                Step::BackCleaning
+            }
+        };
+        let m = Move { id: "x".into(), from: g.clone(), to: to.clone(), dir: true, size: 1, when: String::new(), step };
+        std::fs::write(paths::get().data.join("moves.json"), serde_json::to_vec(&[m]).unwrap()).unwrap();
+        cleaner::recover();
+        wait_cleaner();
+        assert_eq!(tree(&g), before, "case {case}");
+        let is_moved = matches!(case, 3..=5);
+        assert_eq!(win::is_link(&g), is_moved, "case {case}");
+        assert_eq!(names(g.parent().unwrap()), ["Big Game"], "case {case}");
+        assert_eq!(names(&shelf).len(), is_moved as usize, "case {case}");
+        assert_eq!(mover::load().unwrap().iter().filter(|m| m.step == Step::Moved).count(), is_moved as usize, "case {case}");
+        assert_eq!(mover::load().unwrap().len(), is_moved as usize, "case {case}");
+    }
+}
+
+#[test]
+fn coming_back_never_overwrites() {
+    let k = disk();
+    let g = k.game();
+    mover::move_out(&g, &k.d, 1).unwrap();
+    let m = mover::load().unwrap().remove(0);
+    std::fs::remove_file(&g).unwrap();
+    std::fs::create_dir(&g).unwrap();
+    std::fs::write(g.join("mine.txt"), "new").unwrap();
+    assert!(format!("{:#}", mover::move_back(&m).unwrap_err()).contains("something else"));
+    assert!(g.join("mine.txt").exists() && m.to.join("game.exe").exists());
+    // the drive isn't plugged in
+    std::fs::remove_dir_all(&g).unwrap();
+    std::fs::rename(&k.d, k.d.with_file_name("unplugged")).unwrap();
+    assert!(mover::move_back(&m).is_err() && mover::load().unwrap().len() == 1);
+}
+
+#[test]
+fn moves_only_go_to_good_drives() {
+    let k = disk();
+    let g = k.game();
+    k.pc.wmi("FROM MSFT_Partition", json!([{"DriveLetter": 69, "DiskNumber": 1}]));
+    k.pc.wmi("FROM MSFT_PhysicalDisk", json!([{"DeviceId": "1", "BusType": 7}]));
+    let d = |letter, free| Drive { letter, kind: DriveKind::Fixed, used: 0, total: 1 << 40, free };
+    world().drives = vec![d('D', 1 << 40), d('E', 1 << 40), d('F', 5000)];
+    world().file_systems.insert("D:\\".into(), "exFAT".into());
+    for (letter, why) in [("D", "NTFS"), ("E", "unplugged"), ("F", "Not enough room"), ("G", "isn't there"), ("../x", "Pick a drive")] {
+        assert_eq!(cleaner::move_items(vec![text(&g)], letter)["ok"], true);
+        let s = wait_cleaner();
+        assert!(s.problems.len() == 1 && s.problems[0].contains(why), "{letter}: {:?}", s.problems);
+    }
+    assert!(!win::is_link(&g));
+    assert_eq!(cleaner::drives()[1], json!({"letter": "E", "free": 1u64 << 40, "total": 1u64 << 40, "usb": true}));
+}
+
 // ================================================================ vpn
 fn conf(pc: &Pc, name: &str, body: &str) -> PathBuf {
     let f = pc.dir.join(name);
@@ -1125,6 +1526,9 @@ impl api::Host for NoWindow {
     }
     fn open_url(&self, url: &str) {
         self.0.lock().unwrap().push(url.into());
+    }
+    fn show_in_folder(&self, path: &str) {
+        self.0.lock().unwrap().push(path.into());
     }
     fn theme_changed(&self) {}
     fn restart(&self, _: PathBuf) {}

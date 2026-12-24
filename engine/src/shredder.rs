@@ -40,7 +40,7 @@ pub fn state() -> State {
 // ---------------------------------------------------------------- what may be shredded
 /// Where a path really leads: short names (PROGRA~1), "..", and junctions above it are resolved. A link itself stays
 /// a link, because only the link gets deleted.
-fn real_path(path: &str) -> String {
+pub(crate) fn real_path(path: &str) -> String {
     let p = Path::new(path);
     let real = if win::is_link(p) {
         p.parent().and_then(|d| d.canonicalize().ok()).zip(p.file_name()).map(|(d, n)| d.join(n))
@@ -49,6 +49,8 @@ fn real_path(path: &str) -> String {
     };
     norm(&real.map_or_else(|| path.to_string(), |r| text(&r)))
 }
+
+pub(crate) const IN_SYSTEM: &str = "inside Windows or Program Files";
 
 /// Why this can't be shredded, if it can't.
 pub fn blocked(path: &str) -> Option<&'static str> {
@@ -79,7 +81,7 @@ pub fn blocked(path: &str) -> Option<&'static str> {
             return Some("a folder that contains system or profile folders");
         }
         if system.iter().any(|b| is_in(&path, b)) {
-            return Some("inside Windows or Program Files");
+            return Some(IN_SYSTEM);
         }
         let top = path.get(3..).unwrap_or("").split('\\').next().unwrap_or("");
         let drive = path.as_bytes()[1] == b':';
@@ -92,7 +94,7 @@ pub fn blocked(path: &str) -> Option<&'static str> {
     None
 }
 
-fn letter_of(path: &str) -> Option<char> {
+pub(crate) fn letter_of(path: &str) -> Option<char> {
     let b = path.strip_prefix(r"\\?\").unwrap_or(path).as_bytes();
     (b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic()).then(|| b[0].to_ascii_uppercase() as char)
 }

@@ -20,6 +20,7 @@ url = "2"
 [target.'cfg(windows)'.dependencies]
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 winreg = "0.55"
+windows-core = "0.62"
 wmi = "0.18"
 
 [target.'cfg(windows)'.dependencies.windows]

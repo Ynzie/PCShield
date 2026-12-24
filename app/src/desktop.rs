@@ -200,3 +200,12 @@ pub fn open_url(url: &str) {
         log(format!("opening {url}: {e}"));
     }
 }
+
+/// The window that opens belongs to the user's own Explorer, without admin rights.
+pub fn show_in_folder(path: &str) {
+    use std::os::windows::process::CommandExt;
+    let arg = format!("/select,\"{path}\"");
+    if let Err(e) = std::process::Command::new(format!("{}\\explorer.exe", paths::get().windows)).raw_arg(arg).spawn() {
+        log(format!("showing {path}: {e}"));
+    }
+}

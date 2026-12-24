@@ -1,7 +1,7 @@
 //! Before the window: safe surroundings, one copy at a time, the data folder.
 use crate::{desktop, shell};
 use pcshield_engine::util::log;
-use pcshield_engine::{install, paths, scanner};
+use pcshield_engine::{cleaner, install, paths, scanner};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -103,6 +103,8 @@ pub fn run() {
         }
         return;
     }
+    // only here: the scheduled scan's process must not touch a move the window is busy with
+    cleaner::recover();
     std::thread::spawn(install::startup_maintenance);
     if let Err(e) = shell::open(mode, one) {
         window_failed(&e);

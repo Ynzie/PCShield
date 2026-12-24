@@ -22,6 +22,13 @@ if (new URLSearchParams(location.search).has('mock')) {
       {id: 'diag', group: 'Windows privacy', title: 'Limit diagnostic data and tailored experiences', desc: 'Sends Microsoft only the required minimum.', allowed: false},
       {id: 'websearch', group: 'Windows privacy', title: 'Keep Start and taskbar search off the web (no Bing)', desc: "Searching for a file won't send what you type to Bing.", allowed: true}];
   let scanning = false, scanStart = 0;
+  const now = Date.now() / 1000, G = 2 ** 30;
+  const item = (path, group, size, title, about, x = {}) => ({path, group, size, title, about, dir: true, files: 900, newest: now - 86400 * 400, biggest: [[size / 2, path + '\\data\\big.pak']],
+    maker: '', recycle: group === 'yours', movable: group !== 'leave', no_move: '', uninstall: null, usb_ok: group === 'yours', ...x});
+  const clean = {running: false, kind: '', drive: 'C', current: '', done: 0, total: 0, message: '', problems: [], checked: null, junk: [], items: [], small: 0, unread: 0};
+  const moved = [];
+  const job = (kind, ms, end) => { if (clean.running) return wait({ok: false, message: 'PC Cleaner is still busy.'});
+    Object.assign(clean, {running: true, kind, message: '', problems: [], current: 'C:\\Users\\Kara\\Videos', done: 40, total: 100}); setTimeout(() => { end(); clean.running = false; }, ms); return wait({ok: true}, 50); };
   window.MOCK = {
     info: () => wait({admin: true, version: '1.3.0'}),
     update_status: () => wait(Q.has('upd') ? {ok: true, current: '1.3.0', latest: '1.4.0', available: true, can_install: true, auto: true, checked: '2026-11-22T05:30:00', message: 'Version 1.4.0 is available.', notes: '## What\'s new\n- Faster quick scans\n- <b>not bold</b>', page: 'https://github.com/Ynzie/PCShield/releases/tag/v1.4.0', size: 31457280, install: {path: 'C:\\Program Files\\PC Shield\\PCShield.exe', installed: true}}
@@ -86,6 +93,23 @@ if (new URLSearchParams(location.search).has('mock')) {
     check_password: () => wait({ok: true, count: 52341}),
     shred_inspect: p => wait(p.map(x => ({path: x, is_dir: false, size: 2.4e6, files: 1, blocked: null, media: 'SSD'}))),
     shred_start: () => wait({ok: true}), shred_state: () => wait({running: false}), drives: () => wait([{letter: 'C', media: 'HDD'}, {letter: 'D', media: 'SSD'}]),
+    clean_drives: () => wait([{letter: 'C', free: 38 * G, total: 465 * G, usb: false}, {letter: 'D', free: 1200 * G, total: 1862 * G, usb: false}]),
+    clean_check: d => job('check', 1200, () => Object.assign(clean, {drive: d, checked: '2026-12-24 10:15', small: 6 * G, unread: 2,
+      junk: [{id: 'temp', title: 'Temporary files', about: "Left behind by programs and installers. Only what's over a day old and not in use.", size: 9.1 * G}, {id: 'chrome', title: "Chrome's cache", about: 'Copies of websites. You stay signed in.', size: 1.4 * G}],
+      items: [item('C:\\Program Files (x86)\\Steam\\steamapps\\common\\Hades <II>', 'program', 88 * G, 'Hades <II>', 'A Steam game.'),
+        item('C:\\Windows', 'leave', 31 * G, 'Windows', 'Windows itself.'),
+        item('C:\\Program Files\\McAfee', 'program', 2 * G, 'McAfee LiveSafe', 'An installed program by McAfee, LLC.', {uninstall: 'McAfee LiveSafe', movable: false, no_move: 'A Windows service or driver runs from it, which has to be there before other drives are ready.'}),
+        item('C:\\xyz', 'unsure', 12 * G, 'xyz', "PC Shield doesn't know this one. The biggest files inside may give you an idea.", {maker: 'Some Vendor'}),
+        item('C:\\Users\\Kara\\AppData\\Roaming\\Tool', 'data', 4 * G, 'Tool', 'Settings and data of a program.'),
+        item('C:\\Users\\Kara\\Downloads\\win11.iso', 'yours', 5.8 * G, 'win11.iso', "A setup file or disc image. Once installed, you normally don't need it any more.", {dir: false})]})),
+    clean_state: () => wait(clean, 30), clean_cancel: () => wait({ok: true}),
+    clean_junk: ids => job('clean', 500, () => { clean.junk = clean.junk.filter(j => !ids.includes(j.id)); clean.message = 'Cleaned 9.1 GB.'; }),
+    clean_recycle: p => job('recycle', 500, () => { clean.items = clean.items.filter(i => !p.includes(i.path)); clean.message = 'In the Recycle Bin: 1 of 1.'; }),
+    clean_move: (p, d) => job('move', 900, () => { clean.items.filter(i => p.includes(i.path)).forEach((i, n) => moved.unshift({id: 'm' + moved.length, from: i.path, to: `${d}:\\PC Shield Moved\\${i.title}`, size: i.size, when: '2026-12-24 10:20', finished: true, there: true}));
+      clean.items = clean.items.filter(i => !p.includes(i.path)); clean.message = 'Moved 1 of 1.'; }),
+    clean_moved: () => wait(moved, 30),
+    clean_undo: id => job('undo', 500, () => { moved.splice(moved.findIndex(m => m.id === id), 1); clean.message = 'Back where it was.'; }),
+    clean_show: () => wait({ok: true}),
     wipe_free: () => wait({ok: true}), wipe_state: () => wait({running: false}),
     vpn_status: () => wait({wireguard_installed: true, tunnels: [{name: 'proton-US-FREE-12', type: 'wireguard', server: '149.88.20.3:51820', connected: false}], connected: null, default: 'proton-US-FREE-12'}),
     vpn_toggle: () => wait({ok: true}, 800), vpn_connect: () => wait({ok: true}), vpn_disconnect: () => wait({ok: true}),

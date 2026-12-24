@@ -268,6 +268,10 @@ pub fn reg_values(h: Hive, path: &str) -> Vec<(String, RegVal)> {
 // ---------------------------------------------------------------- COM
 /// Run on a fresh thread with COM set up. If Windows never answers, give up instead of hanging the screen.
 fn com<T: Send + 'static>(model: COINIT, f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    com_within(model, Duration::from_secs(60), f)
+}
+
+fn com_within<T: Send + 'static>(model: COINIT, limit: Duration, f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || unsafe {
         if let Err(e) = CoInitializeEx(None, model).ok() {
@@ -284,7 +288,7 @@ fn com<T: Send + 'static>(model: COINIT, f: impl FnOnce() -> Result<T> + Send + 
         let _ = tx.send(r);
         CoUninitialize();
     });
-    rx.recv_timeout(Duration::from_secs(60)).map_err(|_| anyhow!("Windows didn't answer in time"))?
+    rx.recv_timeout(limit).map_err(|_| anyhow!("Windows didn't answer in time"))?
 }
 
 fn wmi_json(v: wmi::Variant) -> Value {
@@ -739,4 +743,205 @@ pub fn system_proxy() -> Option<String> {
 
 pub fn refresh_icons() {
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+}
+
+// ---------------------------------------------------------------- cleaner
+/// `\\?\C:\...`, so long paths work in every call.
+fn long(p: &Path) -> HSTRING {
+    let s = p.as_os_str();
+    match s.as_encoded_bytes() {
+        [_, b':', b'\\', ..] => {
+            let mut v = std::ffi::OsString::from(r"\\?\");
+            v.push(s);
+            HSTRING::from(v.as_os_str())
+        }
+        _ => HSTRING::from(s),
+    }
+}
+
+pub fn stored(m: &std::fs::Metadata) -> Stored {
+    use std::os::windows::fs::MetadataExt;
+    let a = m.file_attributes();
+    let online = FILE_ATTRIBUTE_OFFLINE.0 | FILE_ATTRIBUTE_RECALL_ON_OPEN.0 | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0;
+    Stored { online: a & online != 0, encrypted: a & FILE_ATTRIBUTE_ENCRYPTED.0 != 0 }
+}
+
+/// A link that programs follow without noticing. Needs admin.
+pub fn make_link(target: &Path, at: &Path, dir: bool) -> io::Result<()> {
+    if dir {
+        std::os::windows::fs::symlink_dir(target, at)
+    } else {
+        std::os::windows::fs::symlink_file(target, at)
+    }
+}
+
+/// While this is open, nobody can rename or delete the folder, or any folder above it.
+pub fn hold_dir(p: &Path) -> io::Result<std::fs::File> {
+    OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY.0)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(p)
+}
+
+/// "NTFS", "exFAT", ...
+pub fn file_system(root: &str) -> Option<String> {
+    let mut name = [0u16; 64];
+    unsafe { GetVolumeInformationW(&HSTRING::from(root), None, None, None, None, Some(&mut name)) }.ok()?;
+    Some(from_wide(&name))
+}
+
+/// Copy one new file with everything attached to it. `more` hears how many bytes are done; false stops the copy.
+pub fn copy_file(from: &Path, to: &Path, more: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+    unsafe extern "system" fn tick(_: i64, done: i64, _: i64, _: i64, _: u32, _: LPPROGRESS_ROUTINE_CALLBACK_REASON,
+        _: HANDLE, _: HANDLE, data: *const core::ffi::c_void) -> COPYPROGRESSROUTINE_PROGRESS {
+        let f = &mut *(data as *mut &mut dyn FnMut(u64) -> bool);
+        let go = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(done as u64))).unwrap_or(false);
+        if go { PROGRESS_CONTINUE } else { PROGRESS_CANCEL }
+    }
+    let mut more = more;
+    let data = &mut more as *mut &mut dyn FnMut(u64) -> bool;
+    unsafe { CopyFileExW(&long(from), &long(to), Some(tick), Some(data as _), None, COPY_FILE_FAIL_IF_EXISTS) }?;
+    Ok(())
+}
+
+/// Write everything Windows still holds in memory for this drive to the disk.
+pub fn flush_drive(p: &Path) -> io::Result<()> {
+    let s = p.to_string_lossy();
+    let letter = s.strip_prefix(r"\\?\").unwrap_or(&s).chars().next().unwrap_or('?');
+    OpenOptions::new()
+        .write(true)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .open(format!(r"\\.\{letter}:"))?
+        .sync_all()
+}
+
+/// Give `to` the permissions, owner and folder attributes of `from`. `top`: the first folder of a copy. Its parent is
+/// a different one, so what it inherited is written into it instead.
+pub fn copy_security(from: &Path, to: &Path, top: bool) -> io::Result<()> {
+    unsafe { security(from, to, top) }.map_err(io::Error::other)
+}
+
+unsafe fn security(from: &Path, to: &Path, top: bool) -> Result<()> {
+    const INHERITED: u8 = 0x10;
+    let (from, to) = (long(from), long(to));
+    let (mut owner, mut dacl, mut sd) = (PSID::default(), std::ptr::null_mut::<ACL>(), PSECURITY_DESCRIPTOR::default());
+    GetNamedSecurityInfoW(&from, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, Some(&mut owner),
+        None, Some(&mut dacl), None, &mut sd).ok()?;
+    struct Free(PSECURITY_DESCRIPTOR);
+    impl Drop for Free {
+        fn drop(&mut self) {
+            unsafe { LocalFree(Some(HLOCAL(self.0 .0))) };
+        }
+    }
+    let _free = Free(sd);
+    if dacl.is_null() {
+        return Err(anyhow!("it has no permissions set"));
+    }
+    let (mut control, mut rev) = (0u16, 0u32);
+    GetSecurityDescriptorControl(sd, &mut control, &mut rev)?;
+    let own_list = top || control & SE_DACL_PROTECTED.0 != 0;
+    let mut special = own_list;
+    for i in 0..(*dacl).AceCount as u32 {
+        let mut ace = std::ptr::null_mut();
+        GetAce(dacl, i, &mut ace)?;
+        let head = &mut *(ace as *mut ACE_HEADER);
+        special |= head.AceFlags & INHERITED == 0;
+        if own_list {
+            head.AceFlags &= !INHERITED;
+        }
+    }
+    // The owner first: it takes rights the new list may not give us. One we may not hand files to stays Administrators.
+    let _ = SetNamedSecurityInfoW(&to, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, Some(owner), None, None, None);
+    if special {
+        let what = DACL_SECURITY_INFORMATION | if own_list { PROTECTED_DACL_SECURITY_INFORMATION } else { UNPROTECTED_DACL_SECURITY_INFORMATION };
+        SetNamedSecurityInfoW(&to, SE_FILE_OBJECT, what, None, None, Some(dacl), None).ok()?;
+    }
+    let attrs = GetFileAttributesW(&from);
+    if attrs != INVALID_FILE_ATTRIBUTES && attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
+        let keep = attrs & (FILE_ATTRIBUTE_READONLY.0 | FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0
+            | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED.0);
+        if keep != 0 {
+            SetFileAttributesW(&to, FILE_FLAGS_AND_ATTRIBUTES(keep))?;
+        }
+    }
+    Ok(())
+}
+
+/// What the Recycle Bin of this drive holds and may hold. `None`: it's switched off or there is none.
+pub fn recycle_bin(root: &str) -> Option<Bin> {
+    let h = HSTRING::from(root);
+    let mut info = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+    unsafe { SHQueryRecycleBinW(&h, &mut info) }.ok()?;
+    let mut buf = [0u16; 64];
+    unsafe { GetVolumeNameForVolumeMountPointW(&h, &mut buf) }.ok()?;
+    let name = from_wide(&buf); // \\?\Volume{guid}\
+    let guid = &name[name.find('{')?..=name.find('}')?];
+    let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{guid}");
+    let number = |n| reg_get(Hive::HKCU, &key, n).and_then(|v| v.as_u64());
+    if number("NukeOnDelete") == Some(1) {
+        return None;
+    }
+    let mut total = 0;
+    unsafe { GetDiskFreeSpaceExW(&h, None, Some(&mut total), None) }.ok()?;
+    // not set up yet: Windows' own default is a little over 5%
+    let limit = number("MaxCapacity").map_or(total / 20, |mb| mb << 20);
+    Some(Bin { used: info.i64Size.max(0) as u64, limit })
+}
+
+/// Hears about each step of a delete, and stops it when Windows would delete for good.
+#[windows_core::implement(IFileOperationProgressSink)]
+struct OnlyRecycle {
+    kept: Arc<Mutex<bool>>,
+}
+
+#[allow(non_snake_case)]
+impl IFileOperationProgressSink_Impl for OnlyRecycle_Impl {
+    fn PreDeleteItem(&self, flags: u32, _: windows_core::Ref<IShellItem>) -> windows_core::Result<()> {
+        const TSF_DELETE_RECYCLE_IF_POSSIBLE: u32 = 0x80; // missing when it can't be recycled
+        if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE == 0 { Err(E_ABORT.into()) } else { Ok(()) }
+    }
+    fn PostDeleteItem(&self, _: u32, _: windows_core::Ref<IShellItem>, hr: windows_core::HRESULT,
+        new: windows_core::Ref<IShellItem>) -> windows_core::Result<()> {
+        *lock(&self.kept) = hr.is_ok() && new.is_some();
+        Ok(())
+    }
+    fn StartOperations(&self) -> windows_core::Result<()> { Ok(()) }
+    fn FinishOperations(&self, _: windows_core::HRESULT) -> windows_core::Result<()> { Ok(()) }
+    fn PreRenameItem(&self, _: u32, _: windows_core::Ref<IShellItem>, _: &PCWSTR) -> windows_core::Result<()> { Ok(()) }
+    fn PostRenameItem(&self, _: u32, _: windows_core::Ref<IShellItem>, _: &PCWSTR, _: windows_core::HRESULT,
+        _: windows_core::Ref<IShellItem>) -> windows_core::Result<()> { Ok(()) }
+    fn PreMoveItem(&self, _: u32, _: windows_core::Ref<IShellItem>, _: windows_core::Ref<IShellItem>, _: &PCWSTR)
+        -> windows_core::Result<()> { Ok(()) }
+    fn PostMoveItem(&self, _: u32, _: windows_core::Ref<IShellItem>, _: windows_core::Ref<IShellItem>, _: &PCWSTR,
+        _: windows_core::HRESULT, _: windows_core::Ref<IShellItem>) -> windows_core::Result<()> { Ok(()) }
+    fn PreCopyItem(&self, _: u32, _: windows_core::Ref<IShellItem>, _: windows_core::Ref<IShellItem>, _: &PCWSTR)
+        -> windows_core::Result<()> { Ok(()) }
+    fn PostCopyItem(&self, _: u32, _: windows_core::Ref<IShellItem>, _: windows_core::Ref<IShellItem>, _: &PCWSTR,
+        _: windows_core::HRESULT, _: windows_core::Ref<IShellItem>) -> windows_core::Result<()> { Ok(()) }
+    fn PreNewItem(&self, _: u32, _: windows_core::Ref<IShellItem>, _: &PCWSTR) -> windows_core::Result<()> { Ok(()) }
+    fn PostNewItem(&self, _: u32, _: windows_core::Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32,
+        _: windows_core::HRESULT, _: windows_core::Ref<IShellItem>) -> windows_core::Result<()> { Ok(()) }
+    fn UpdateProgress(&self, _: u32, _: u32) -> windows_core::Result<()> { Ok(()) }
+    fn ResetTimer(&self) -> windows_core::Result<()> { Ok(()) }
+    fn PauseTimer(&self) -> windows_core::Result<()> { Ok(()) }
+    fn ResumeTimer(&self) -> windows_core::Result<()> { Ok(()) }
+}
+
+/// To the Recycle Bin, or not at all.
+pub fn recycle(p: &Path) -> Result<()> {
+    let name = HSTRING::from(p);
+    com_within(COINIT_APARTMENTTHREADED, Duration::from_secs(1800), move || unsafe {
+        let kept = Arc::new(Mutex::new(false));
+        let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+        op.SetOperationFlags(FOF_NO_UI | FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE)?;
+        let item: IShellItem = SHCreateItemFromParsingName(&name, None)?;
+        let sink: IFileOperationProgressSink = OnlyRecycle { kept: kept.clone() }.into();
+        op.DeleteItem(&item, &sink)?;
+        op.PerformOperations()?;
+        if op.GetAnyOperationsAborted()?.as_bool() || !*lock(&kept) {
+            return Err(anyhow!("Windows couldn't put it in the Recycle Bin. A program may be using it."));
+        }
+        Ok(())
+    })
 }

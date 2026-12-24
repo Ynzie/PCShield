@@ -124,6 +124,10 @@ impl api::Host for Shell {
         desktop::open_url(url);
     }
 
+    fn show_in_folder(&self, path: &str) {
+        desktop::show_in_folder(path);
+    }
+
     fn theme_changed(&self) {
         let t = themes::current();
         if let Some(h) = self.hwnd() {
